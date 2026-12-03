@@ -230,4 +230,16 @@ for m in nvmem-mt635x-efuse.ko mtk-mbox.ko mtk_rpmsg_mbox.ko mtk_tinysys_ipi.ko 
 done
 chmod 0666 /dev/snd/* 2>/dev/null
 
+# Load MediaTek CPU DVFS / cpufreq modules so big/little cores scale to max clocks
+for m in mediatek_static_power.ko Upower.ko mtk_cpuhp.ko mtk_ppm_v3.ko \
+         mcupm.ko CPU_DVFS.ko cpufreq_sugov_ext.ko cpumaxfreq.ko; do
+    insmod "/vendor_dlkm/lib/modules/$m" 2>/dev/null || insmod "$moddir/$m" 2>/dev/null
+done
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+    if [ -d "$p" ]; then
+        echo sugov_ext > "$p/scaling_governor" 2>/dev/null || echo schedutil > "$p/scaling_governor" 2>/dev/null
+        cat "$p/cpuinfo_max_freq" > "$p/scaling_max_freq" 2>/dev/null
+    fi
+done
+
 exit 0
