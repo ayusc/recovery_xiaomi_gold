@@ -332,12 +332,47 @@ jobs:
           mkdir -p "$RELEASE_DIR"
           codename="${DEVICE_PATH##*/}"
 
-          # Only vendor_boot.img is kept for release output
+          # Keep vendor_boot.img and package aera-<device>-ota.zip for recovery OTA
           if [ -f "$PRODUCT_OUT/vendor_boot.img" ]; then
             cp -f "$PRODUCT_OUT/vendor_boot.img" "$RELEASE_DIR/vendor_boot.img"
           fi
 
           [ -n "$(ls -A "$RELEASE_DIR")" ] || { echo "::error::No build outputs found in $PRODUCT_OUT"; exit 1; }
+
+          ota_name="aera-${codename}-ota.zip"
+          ota_work="$RUNNER_TEMP/ota_pkg"
+          rm -rf "$ota_work"
+          mkdir -p "$ota_work/META-INF/com/google/android"
+          cp -f "$RELEASE_DIR/vendor_boot.img" "$ota_work/vendor_boot.img"
+          sed 's/^          //' > "$ota_work/META-INF/com/google/android/update-binary" <<'EOS'
+          #!/sbin/sh
+          OUTFD="$2"
+          ZIPFILE="$3"
+          ui_print() { echo "ui_print $1" > "/proc/self/fd/$OUTFD"; echo "ui_print" > "/proc/self/fd/$OUTFD"; }
+          ui_print "Installing AERA Recovery OTA..."
+          slot=$(getprop ro.boot.slot_suffix 2>/dev/null)
+          target="/dev/block/by-name/vendor_boot${slot}"
+          if [ ! -e "$target" ]; then
+            target="/dev/block/by-name/vendor_boot"
+          fi
+          [ -e "$target" ] || { ui_print "Error: vendor_boot partition not found"; exit 1; }
+          ui_print "Flashing vendor_boot${slot}..."
+          unzip -p "$ZIPFILE" vendor_boot.img > /tmp/ota_vendor_boot.img || { ui_print "Error: failed to extract vendor_boot.img"; exit 1; }
+          dd if=/tmp/ota_vendor_boot.img of="$target" bs=4096 || { rm -f /tmp/ota_vendor_boot.img; ui_print "Error: failed to write $target"; exit 1; }
+          sync
+          rm -f /tmp/ota_vendor_boot.img
+          ui_print "AERA Recovery OTA installed."
+          exit 0
+          EOS
+          chmod 0755 "$ota_work/META-INF/com/google/android/update-binary"
+          (cd "$ota_work" && zip -r9 "$RELEASE_DIR/$ota_name" META-INF vendor_boot.img >/dev/null)
+
+          build_time=$(grep -m1 '^ro.build.date.utc=' "$PRODUCT_OUT/vendor_ramdisk/prop.default" 2>/dev/null | cut -d= -f2 || true)
+          if [ -z "$build_time" ]; then
+            build_time=$(date -u +%s)
+          fi
+          ota_size=$(stat -c%s "$RELEASE_DIR/$ota_name")
+          ota_sha256=$(sha256sum "$RELEASE_DIR/$ota_name" | cut -d' ' -f1)
 
           fmt() { printf '%dh %02dm %02ds' $(($1 / 3600)) $(($1 % 3600 / 60)) $(($1 % 60)); }
           total=$(( $(date +%s) - JOB_START ))
@@ -386,6 +421,10 @@ jobs:
             echo "CODENAME=$codename"
             echo "RELEASE_TAG=$tag"
             echo "RELEASE_TITLE=AERA ${AERA_RELEASE_VERSION} | ${codename} | ${built_at}"
+            echo "OTA_FILENAME=$ota_name"
+            echo "OTA_SIZE=$ota_size"
+            echo "OTA_SHA256=$ota_sha256"
+            echo "OTA_BUILD_TIME=$build_time"
           } >> "$GITHUB_ENV"
           cat "$NOTES_FILE" >> "$GITHUB_STEP_SUMMARY"
 
@@ -410,6 +449,42 @@ jobs:
             --title "$RELEASE_TITLE" \
             --notes-file "$NOTES_FILE" \
             --target "$GITHUB_SHA"
+
+          ota_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${OTA_FILENAME}"
+          cat_repo="$RUNNER_TEMP/catalog_repo"
+          rm -rf "$cat_repo"
+          git clone --depth=1 --branch "$DEVICE_TREE_BRANCH" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$cat_repo"
+          mkdir -p "$cat_repo/ota"
+          python3 <(sed 's/^          //' <<PYEOF
+          import json, os, sys
+          path = sys.argv[1]
+          data = {"schema": 1, "devices": {}}
+          if os.path.exists(path):
+              with open(path) as f:
+                  data = json.load(f)
+          data.setdefault("devices", {})["$CODENAME"] = {
+              "version": "$AERA_RELEASE_VERSION",
+              "build_type": "$AERA_BUILD_TYPE",
+              "build_time": int("$OTA_BUILD_TIME"),
+              "filename": "$OTA_FILENAME",
+              "size": int("$OTA_SIZE"),
+              "sha256": "$OTA_SHA256",
+              "url": "$ota_url",
+              "changelog": [
+                  "Automated release $RELEASE_TAG"
+              ],
+          }
+          with open(path, "w") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PYEOF
+          ) "$cat_repo/ota/catalog.json"
+          git -C "$cat_repo" add ota/catalog.json
+          if ! git -C "$cat_repo" diff --cached --quiet; then
+            git -C "$cat_repo" commit -m "ota: update ${CODENAME} catalog for ${RELEASE_TAG}"
+            git -C "$cat_repo" push origin "$DEVICE_TREE_BRANCH"
+          fi
 
       - name: Upload build log
         if: ${{ always() }}
