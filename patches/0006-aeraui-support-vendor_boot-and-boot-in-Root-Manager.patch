@@ -1,0 +1,371 @@
+From 24cb7e823eeb46f77cb7e055ef7275b7e09f941c Mon Sep 17 00:00:00 2001
+From: ayusc <ayuschatterjee2003@gmail.com>
+Date: Wed, 2 Dec 2026 17:06:53 +0530
+Subject: [PATCH 6/8] aeraui: support vendor_boot and boot in Root Manager
+
+---
+ aeraui/features/root/root_manager.cpp | 109 ++++++++++++++++----------
+ aeraui/features/root/root_manager.hpp |   1 +
+ aeraui/scenes/root_manager_scene.cpp  |  32 +++++---
+ 3 files changed, 91 insertions(+), 51 deletions(-)
+
+diff --git a/aeraui/features/root/root_manager.cpp b/aeraui/features/root/root_manager.cpp
+index 8f19ca3..50e1db8 100644
+--- a/aeraui/features/root/root_manager.cpp
++++ b/aeraui/features/root/root_manager.cpp
+@@ -1106,8 +1106,13 @@ bool InstallManager(Provider provider, Progress &progress) {
+   return true;
+ }
+ 
+-std::string BlockForSlot(const std::string &slot) {
+-  return std::string("/dev/block/by-name/init_boot_") + (slot == "b" ? "b" : "a");
++std::string BlockForSlot(const std::string &slot, const std::string &partition) {
++  const std::string part = partition.empty() ? "vendor_boot" : partition;
++  return std::string("/dev/block/by-name/") + part + "_" + (slot == "b" ? "b" : "a");
++}
++
++std::string TargetPartitionForSlot(const std::string &) {
++  return "vendor_boot";
+ }
+ 
+ std::string Stamp() {
+@@ -1150,6 +1155,7 @@ bool Patch(const Request &request, Progress &progress) {
+             "A verified copy of init_boot must be saved before patching."); return false;
+   }
+   const std::string slot = request.slot == "b" ? "b" : "a";
++  const std::string partition = device.target_partition.empty() ? "init_boot" : device.target_partition;
+   Release release = CachedRelease(request.provider);
+   if (!release.available || release.kmi != device.kmi)
+     release = LoadBundledRelease(request.provider, device.kmi);
+@@ -1187,18 +1193,21 @@ bool Patch(const Request &request, Progress &progress) {
+       SetText(progress, "Archive rejected", error); return false;
+     }
+   }
+-  const std::string block = BlockForSlot(slot);
++  const std::string block = BlockForSlot(slot, partition);
+   const uint64_t partition_size = FileSize(block);
+-  if (partition_size < 1024 * 1024 || partition_size > 64 * 1024 * 1024) {
+-    SetText(progress, "init_boot unavailable", "The selected slot has an invalid partition size.");
++  if (partition_size < 1024 * 1024 || partition_size > 128 * 1024 * 1024) {
++    SetText(progress, i18n::Format("%s unavailable", partition.c_str()),
++            "The selected slot has an invalid partition size.");
+     return false;
+   }
+-  const std::string backup = std::string(kBackups) + "/init_boot_" + slot + "-" +
++  const std::string backup = std::string(kBackups) + "/" + partition + "_" + slot + "-" +
+                              Stamp() + ".img";
+-  SetText(progress, i18n::Format("Backing up init_boot_%s", slot.c_str()),
++  SetText(progress, i18n::Format("Backing up %s_%s", partition.c_str(), slot.c_str()),
+           "A full rollback image is being saved before any write.");
+   if (!CopyExact(block, backup, partition_size, progress, 46, 60)) {
+-    SetText(progress, "Backup failed", "Nothing was written to init_boot."); return false;
++    SetText(progress, "Backup failed",
++            i18n::Format("Nothing was written to %s.", partition.c_str()));
++    return false;
+   }
+   std::string backup_hash;
+   if (!HashFile(backup, partition_size, "", &backup_hash)) {
+@@ -1212,7 +1221,7 @@ bool Patch(const Request &request, Progress &progress) {
+   std::string patch_log;
+   std::vector<std::string> patch_command{
+       kKsud, "boot-patch", "-b", backup, "-m", module,
+-      "--partition", "init_boot", "--kmi", device.kmi,
++      "--partition", partition, "--kmi", device.kmi,
+       "-o", kWork, "--out-name", "patched.img"};
+   // ksud 3.3 uses its built-in boot image patcher; older helpers need magiskboot.
+   if (CaptureKsud({"boot-patch", "--help"}).find("--magiskboot") !=
+@@ -1227,9 +1236,11 @@ bool Patch(const Request &request, Progress &progress) {
+   std::string patched_hash;
+   if (!HashFile(image, partition_size, "", &patched_hash) || patched_hash == backup_hash) {
+     SetText(progress, "Patched image rejected",
+-            "The image was not a valid changed full-size init_boot image."); return false;
++            i18n::Format("The image was not a valid changed full-size %s image.",
++                         partition.c_str()));
++    return false;
+   }
+-  SetText(progress, i18n::Format("Flashing init_boot_%s", slot.c_str()),
++  SetText(progress, i18n::Format("Flashing %s_%s", partition.c_str(), slot.c_str()),
+           "Do not disconnect power. The verified backup remains on internal storage.");
+   if (!CopyExact(image, block, partition_size, progress, 80, 98)) {
+     SetText(progress, "Flash failed",
+@@ -1254,7 +1265,8 @@ bool Patch(const Request &request, Progress &progress) {
+   receipt["patched_sha256"] = patched_hash;
+   receipt["backup"] = backup;
+   receipt["installed_at"] = Stamp();
+-  const std::string receipt_path = std::string(kReceipts) + "/init_boot_" + slot + ".json";
++  const std::string receipt_path =
++      std::string(kReceipts) + "/" + partition + "_" + slot + ".json";
+   const std::string receipt_temp = receipt_path + ".tmp";
+   {
+     Json::StreamWriterBuilder builder;
+@@ -1271,16 +1283,16 @@ bool Patch(const Request &request, Progress &progress) {
+   }
+   progress.value.store(100);
+   SetText(progress, "Root installed", i18n::Format(
+-          "%s %s was installed to init_boot_%s. Backup: %s",
++          "%s %s was installed to %s_%s. Backup: %s",
+           ProviderName(request.provider), release.version.c_str(),
+-          slot.c_str(), backup.c_str()));
++          partition.c_str(), slot.c_str(), backup.c_str()));
+   return true;
+ }
+ 
+-std::string LatestBackup(const std::string &slot) {
++std::string LatestBackup(const std::string &slot, const std::string &partition) {
+   DIR *directory = opendir(kBackups);
+   if (!directory) return {};
+-  const std::string prefix = "init_boot_" + slot + "-";
++  const std::string prefix = partition + "_" + slot + "-";
+   std::string latest;
+   while (dirent *entry = readdir(directory)) {
+     const std::string name = entry->d_name;
+@@ -1294,15 +1306,16 @@ std::string LatestBackup(const std::string &slot) {
+ 
+ bool Rollback(const Request &request, Progress &progress) {
+   const std::string slot = request.slot == "b" ? "b" : "a";
+-  const std::string backup = LatestBackup(slot);
+-  const std::string block = BlockForSlot(slot);
++  const std::string partition = TargetPartitionForSlot(slot);
++  const std::string backup = LatestBackup(slot, partition);
++  const std::string block = BlockForSlot(slot, partition);
+   const uint64_t size = FileSize(block);
+   if (backup.empty() || !size || FileSize(backup) != size) {
+     SetText(progress, "No rollback image", i18n::Format(
+-        "No valid AERA init_boot_%s backup was found.", slot.c_str()));
++        "No valid AERA %s_%s backup was found.", partition.c_str(), slot.c_str()));
+     return false;
+   }
+-  SetText(progress, i18n::Format("Restoring init_boot_%s", slot.c_str()),
++  SetText(progress, i18n::Format("Restoring %s_%s", partition.c_str(), slot.c_str()),
+           backup);
+   if (!CopyExact(backup, block, size, progress, 5, 95)) {
+     SetText(progress, "Restore failed", "The partition write did not complete."); return false;
+@@ -1313,9 +1326,9 @@ bool Rollback(const Request &request, Progress &progress) {
+     SetText(progress, "Restore verification failed", "Partition readback differs from the backup.");
+     return false;
+   }
+-  unlink((std::string(kReceipts) + "/init_boot_" + slot + ".json").c_str());
++  unlink((std::string(kReceipts) + "/" + partition + "_" + slot + ".json").c_str());
+   progress.value.store(100);
+-  SetText(progress, "Original init_boot restored", backup);
++  SetText(progress, i18n::Format("Original %s restored", partition.c_str()), backup);
+   return true;
+ }
+ 
+@@ -1499,17 +1512,16 @@ Status Probe() {
+       std::find(supported.begin(), supported.end(), status.kmi) != supported.end();
+   std::string suffix = CaptureKsud({"boot-info", "slot-suffix"});
+   status.slot = suffix.find('b') != std::string::npos ? "b" : "a";
+-  const auto partitions = Lines(CaptureKsud({"boot-info", "available-partitions"}));
++  status.target_partition = TargetPartitionForSlot(status.slot);
+   status.init_boot_available =
+-      std::find(partitions.begin(), partitions.end(), "init_boot") != partitions.end() &&
+-      access(BlockForSlot(status.slot).c_str(), R_OK | W_OK) == 0;
++      access(BlockForSlot(status.slot, status.target_partition).c_str(), R_OK | W_OK) == 0;
+   status.storage_ready = access("/sdcard", R_OK | W_OK) == 0 &&
+                          EnsureDirectory(kRoot);
+   if (!status.kmi_supported)
+     status.error = "Exact KMI " + (status.kmi.empty() ? std::string("unknown") : status.kmi) +
+                    " is not supported. AERA will not guess another module.";
+   else if (!status.init_boot_available)
+-    status.error = "This device has no writable init_boot for the active slot.";
++    status.error = "This device has no writable boot/init_boot/vendor_boot for the active slot.";
+   else if (!status.storage_ready)
+     status.error = "Unlock internal storage so AERA can make a rollback backup.";
+   return status;
+@@ -1524,7 +1536,9 @@ Status ProbeSlot(const std::string &slot) {
+     return device;
+   }
+   device.slot = slot;
+-  device.init_boot_available = access(BlockForSlot(slot).c_str(), R_OK | W_OK) == 0;
++  device.target_partition = TargetPartitionForSlot(slot);
++  device.init_boot_available =
++      access(BlockForSlot(slot, device.target_partition).c_str(), R_OK | W_OK) == 0;
+   const std::string boot = "/dev/block/by-name/boot_" + slot;
+   const std::string work = std::string(kWork) + "/target-" + slot;
+   const auto supported = Lines(CaptureKsud({"boot-info", "supported-kmis"}));
+@@ -1571,7 +1585,7 @@ Status ProbeSlot(const std::string &slot) {
+   device.kmi_supported = !device.kmi.empty() &&
+       std::find(supported.begin(), supported.end(), device.kmi) != supported.end();
+   device.error = !device.kmi_supported ? "The target kernel KMI could not be verified or is unsupported." :
+-      !device.init_boot_available ? "The target slot has no writable init_boot." :
++      !device.init_boot_available ? "The target slot has no writable boot partition." :
+       !device.storage_ready ? "Unlock internal storage for the rollback backup." : "";
+   return device;
+ }
+@@ -1579,14 +1593,16 @@ Status ProbeSlot(const std::string &slot) {
+ PatchInfo InspectSlot(const std::string &requested_slot) {
+   PatchInfo info;
+   const std::string slot = requested_slot == "b" ? "b" : "a";
+-  const std::string block = BlockForSlot(slot);
++  const std::string partition = TargetPartitionForSlot(slot);
++  const std::string block = BlockForSlot(slot, partition);
+   const uint64_t size = FileSize(block);
+-  if (size < 1024 * 1024 || size > 64 * 1024 * 1024) {
+-    info.detail = i18n::Format("init_boot_%s is unavailable.", slot.c_str());
++  if (size < 1024 * 1024 || size > 128 * 1024 * 1024) {
++    info.detail = i18n::Format("%s_%s is unavailable.", partition.c_str(), slot.c_str());
+     return info;
+   }
+ 
+-  const std::string receipt_path = std::string(kReceipts) + "/init_boot_" + slot + ".json";
++  const std::string receipt_path =
++      std::string(kReceipts) + "/" + partition + "_" + slot + ".json";
+   Json::Value receipt;
+   if (ReadJson(receipt_path, receipt) && receipt.isObject() &&
+       receipt["schema"].asUInt() == 1 && receipt["slot"].asString() == slot) {
+@@ -1608,29 +1624,38 @@ PatchInfo InspectSlot(const std::string &requested_slot) {
+   const std::string directory = std::string(kWork) + "/inspect-" + slot;
+   if (!EnsureDirectory(kWork) || !EnsureDirectory(directory)) {
+     info.detail =
+-        i18n::Format("Could not inspect init_boot_%s.", slot.c_str());
++        i18n::Format("Could not inspect %s_%s.", partition.c_str(), slot.c_str());
+     return info;
+   }
+-  const std::string image = directory + "/init_boot.img";
+-  const std::string cpio = directory + "/ramdisk.cpio";
++  const std::string image = directory + "/target.img";
+   const std::string module = directory + "/kernelsu.ko";
+-  unlink(image.c_str()); unlink(cpio.c_str()); unlink(module.c_str());
++  unlink(image.c_str());
++  for (const char *old_cpio : {"ramdisk.cpio", "vendor_ramdisk_.cpio", "vendor_ramdisk.cpio"})
++    unlink((directory + "/" + old_cpio).c_str());
++  unlink(module.c_str());
+   Progress copy;
+   if (!CopyExact(block, image, size, copy, 0, 1)) {
+-    info.detail = i18n::Format("Could not read init_boot_%s.", slot.c_str());
++    info.detail = i18n::Format("Could not read %s_%s.", partition.c_str(), slot.c_str());
+     return info;
+   }
+   std::string unpack;
+-  if (!RunCapture({kMagiskboot, "unpack", "init_boot.img"}, &unpack, -1,
++  if (!RunCapture({kMagiskboot, "unpack", "target.img"}, &unpack, -1,
+                   directory.c_str())) {
+     info.detail =
+-        i18n::Format("init_boot_%s could not be unpacked.", slot.c_str());
++        i18n::Format("%s_%s could not be unpacked.", partition.c_str(), slot.c_str());
+     return info;
+   }
++  std::string cpio_name = "ramdisk.cpio";
++  for (const char *candidate : {"ramdisk.cpio", "vendor_ramdisk_.cpio", "vendor_ramdisk.cpio"}) {
++    if (access((directory + "/" + candidate).c_str(), F_OK) == 0) {
++      cpio_name = candidate;
++      break;
++    }
++  }
+   std::string listing;
+-  if (!RunCapture({kMagiskboot, "cpio", "ramdisk.cpio", "ls"}, &listing, -1,
++  if (!RunCapture({kMagiskboot, "cpio", cpio_name, "ls"}, &listing, -1,
+                   directory.c_str())) {
+-    info.detail = i18n::Format("Could not inspect init_boot_%s.", slot.c_str());
++    info.detail = i18n::Format("Could not inspect %s_%s.", partition.c_str(), slot.c_str());
+     return info;
+   }
+   info.inspected = true;
+@@ -1642,7 +1667,7 @@ PatchInfo InspectSlot(const std::string &requested_slot) {
+   info.provider = "KernelSU-compatible";
+   info.detail = "Patched LKM detected • provider/version not recorded by AERA";
+   std::string extract;
+-  if (RunCapture({kMagiskboot, "cpio", "ramdisk.cpio", "extract"}, &extract, -1,
++  if (RunCapture({kMagiskboot, "cpio", cpio_name, "extract"}, &extract, -1,
+                  directory.c_str())) {
+     int fd = open(module.c_str(), O_RDONLY | O_CLOEXEC);
+     if (fd >= 0) {
+diff --git a/aeraui/features/root/root_manager.hpp b/aeraui/features/root/root_manager.hpp
+index 10a7054..ac1af02 100644
+--- a/aeraui/features/root/root_manager.hpp
++++ b/aeraui/features/root/root_manager.hpp
+@@ -41,6 +41,7 @@ struct Status {
+   std::string kernel_release;
+   std::string kmi;
+   std::string slot;
++  std::string target_partition = "init_boot";
+   std::string error;
+ };
+ 
+diff --git a/aeraui/scenes/root_manager_scene.cpp b/aeraui/scenes/root_manager_scene.cpp
+index 4a24878..ff46767 100644
+--- a/aeraui/scenes/root_manager_scene.cpp
++++ b/aeraui/scenes/root_manager_scene.cpp
+@@ -157,14 +157,16 @@ void ConfirmPatch(RootUi *state) {
+                                       : state->device.error);
+     return;
+   }
++  const std::string part = state->device.target_partition.empty()
++      ? "init_boot" : state->device.target_partition;
+   const auto release = root::CachedRelease(state->provider);
+   std::string text = i18n::Format(
+       "Provider\n%s\n\nExact kernel interface\n%s\n\nTarget\n"
+-      "init_boot_%s\n\nAERA will verify the exact matching module, create "
+-      "a full rollback image, let ksud patch init_boot, verify it, and only "
++      "%s_%s\n\nAERA will verify the exact matching module, create "
++      "a full rollback image, let ksud patch %s, verify it, and only "
+       "then write the selected slot.",
+       root::ProviderName(state->provider), state->device.kmi.c_str(),
+-      state->slot.c_str());
++      part.c_str(), state->slot.c_str(), part.c_str());
+   if (release.available) {
+     text += i18n::Format("\n\nSelected release\n%s • %s",
+                          release.version.c_str(), release.asset_name.c_str());
+@@ -174,7 +176,7 @@ void ConfirmPatch(RootUi *state) {
+                         : "Online release — the verified asset will be downloaded.");
+   }
+   Sheet(state->screen,
+-        i18n::Format("Patch init_boot_%s?", state->slot.c_str()), text,
++        i18n::Format("Patch %s_%s?", part.c_str(), state->slot.c_str()), text,
+         [state] {
+           root::Request request;
+           request.job = root::Job::kPatch;
+@@ -185,8 +187,10 @@ void ConfirmPatch(RootUi *state) {
+ }
+ 
+ void ConfirmRollback(RootUi *state) {
++  const std::string part = state->device.target_partition.empty()
++      ? "init_boot" : state->device.target_partition;
+   Sheet(state->screen,
+-        i18n::Format("Restore init_boot_%s?", state->slot.c_str()),
++        i18n::Format("Restore %s_%s?", part.c_str(), state->slot.c_str()),
+         "AERA will restore the newest verified full partition backup for this "
+         "slot and verify the partition readback before reporting success.",
+         [state] {
+@@ -343,15 +347,25 @@ void RefreshUi(RootUi *state) {
+   }
+   i18n::BindLabel(state->hero_detail, detail.c_str());
+ 
++  const std::string part = state->device.target_partition.empty()
++      ? "init_boot" : state->device.target_partition;
+   for (size_t i = 0; i < 3; ++i)
+     SetSelected(state->provider_buttons[i], static_cast<size_t>(state->provider) == i);
++  for (size_t i = 0; i < 2; ++i) {
++    if (state->slot_buttons[i]) {
++      const char *slot_name = i ? "b" : "a";
++      if (lv_obj_t *label = lv_obj_get_child(state->slot_buttons[i], 0)) {
++        lv_label_set_text_fmt(label, "%s_%s", part.c_str(), slot_name);
++      }
++    }
++  }
+   SetSelected(state->slot_buttons[0], state->slot == "a");
+   SetSelected(state->slot_buttons[1], state->slot == "b");
+ 
+   std::string patch_status = i18n::Format(
+-      state->patch.patched ? "init_boot_%s is patched"
+-                           : "init_boot_%s is stock",
+-      state->slot.c_str());
++      state->patch.patched ? "%s_%s is patched"
++                           : "%s_%s is stock",
++      part.c_str(), state->slot.c_str());
+   i18n::BindLabel(state->patch_status, patch_status.c_str());
+   std::string patch_detail = state->patch.detail;
+   const auto release = root::CachedRelease(state->provider);
+@@ -527,7 +541,7 @@ void BuildRootManagerScene(lv_obj_t *screen, ActionCallback callback, void *cont
+   Panel(patch_card, 34, kMainSheet);
+   lv_obj_set_pos(patch_card, 0, 646);
+   lv_obj_set_size(patch_card, list_width, 358);
+-  state->patch_status = Label(patch_card, "Inspecting init_boot…", &lv_font_montserrat_36, kText);
++  state->patch_status = Label(patch_card, "Inspecting target partition…", &lv_font_montserrat_36, kText);
+   lv_obj_set_pos(state->patch_status, 32, 28);
+   state->patch_detail = Label(patch_card, "Checking for an existing root patch.",
+                               &lv_font_montserrat_24, kMutedStrong);
+-- 
+2.43.0
+

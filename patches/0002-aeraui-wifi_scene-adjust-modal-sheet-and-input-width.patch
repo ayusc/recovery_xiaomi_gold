@@ -1,0 +1,116 @@
+From 52e4fd08ceef43bc17bbc88ddbe9141996d33e67 Mon Sep 17 00:00:00 2001
+From: ayusc <ayuschatterjee2003@gmail.com>
+Date: Tue, 1 Dec 2026 15:20:34 +0530
+Subject: [PATCH 2/4] aeraui: wifi_scene: adjust modal sheet and input widths
+ for 1080p
+
+Adjust hardcoded 1312px dialog sheet width to 1016px for 1080p displays.
+Prevent virtual keyboard, input fields, and action buttons from being
+truncated horizontally on FHD+ panels.
+
+Signed-off-by: ayusc <ayuschatterjee2003@gmail.com>
+---
+ aeraui/scenes/wifi_scene.cpp | 28 ++++++++++++++--------------
+ 1 file changed, 14 insertions(+), 14 deletions(-)
+
+diff --git a/aeraui/scenes/wifi_scene.cpp b/aeraui/scenes/wifi_scene.cpp
+index 8925eba..b743b2d 100644
+--- a/aeraui/scenes/wifi_scene.cpp
++++ b/aeraui/scenes/wifi_scene.cpp
+@@ -738,11 +738,11 @@ void PasswordDialog(WifiUi *state, const WifiNetwork &network) {
+ 
+   auto *sheet = lv_obj_create(overlay);
+   Panel(sheet, 48, kMainSheet);
+-  lv_obj_set_size(sheet, 1312, 1400);
++  lv_obj_set_size(sheet, 1016, 1400);
+   lv_obj_align(sheet, LV_ALIGN_BOTTOM_MID, 0, -64);
+   lv_obj_set_style_pad_all(sheet, 48, 0);
+   auto *title = Label(sheet, network.ssid.c_str(), &lv_font_montserrat_48, kText);
+-  lv_obj_set_width(title, 1180);
++  lv_obj_set_width(title, 920);
+   lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+   const std::string password_hint =
+       i18n::Format("%s network password", network.security.c_str());
+@@ -752,7 +752,7 @@ void PasswordDialog(WifiUi *state, const WifiNetwork &network) {
+ 
+   auto *input = TextArea(sheet);
+   lv_obj_set_pos(input, 0, 130);
+-  lv_obj_set_size(input, 1216, 126);
++  lv_obj_set_size(input, 920, 126);
+   lv_textarea_set_one_line(input, true);
+   lv_textarea_set_password_mode(input, true);
+   lv_textarea_set_max_length(input, 63);
+@@ -772,14 +772,14 @@ void PasswordDialog(WifiUi *state, const WifiNetwork &network) {
+   // complete keyboard remains between the password field and action buttons.
+   lv_obj_set_align(keyboard, LV_ALIGN_TOP_LEFT);
+   lv_obj_set_pos(keyboard, 0, 286);
+-  lv_obj_set_size(keyboard, 1216, 650);
++  lv_obj_set_size(keyboard, 920, 650);
+   lv_keyboard_set_textarea(keyboard, input);
+ 
+   auto *ip = Button(sheet, "IP settings", [state, network] { IpConfigDialog(state, network); });
+-  lv_obj_set_pos(ip, 0, 996); lv_obj_set_size(ip, 1216, 100);
++  lv_obj_set_pos(ip, 0, 996); lv_obj_set_size(ip, 920, 100);
+   auto *cancel = Button(sheet, "Cancel", [overlay] { CloseOverlay(overlay); });
+   lv_obj_set_pos(cancel, 0, 1120);
+-  lv_obj_set_size(cancel, 580, 100);
++  lv_obj_set_size(cancel, 448, 100);
+   auto *connect = Button(sheet, "Connect", [state, network, input, overlay] {
+     WifiRequest request;
+     request.operation = WifiOperation::kConnect;
+@@ -788,8 +788,8 @@ void PasswordDialog(WifiUi *state, const WifiNetwork &network) {
+     CloseOverlay(overlay);
+     Dispatch(state, std::move(request));
+   }, true);
+-  lv_obj_set_pos(connect, 636, 1120);
+-  lv_obj_set_size(connect, 580, 100);
++  lv_obj_set_pos(connect, 472, 1120);
++  lv_obj_set_size(connect, 448, 100);
+   lv_obj_send_event(input, LV_EVENT_CLICKED, nullptr);
+   AnimateEnter(sheet, 0, 42);
+ }
+@@ -803,11 +803,11 @@ void SavedDialog(WifiUi *state, const WifiNetwork &network) {
+   lv_obj_set_style_bg_opa(overlay, LV_OPA_50, 0);
+   auto *sheet = lv_obj_create(overlay);
+   Panel(sheet, 48, kMainSheet);
+-  lv_obj_set_size(sheet, 1312, network.saved ? 840 : 700);
++  lv_obj_set_size(sheet, 1016, network.saved ? 840 : 700);
+   lv_obj_align(sheet, LV_ALIGN_BOTTOM_MID, 0, -64);
+   lv_obj_set_style_pad_all(sheet, 48, 0);
+   auto *title = Label(sheet, network.ssid.c_str(), &lv_font_montserrat_48, kText);
+-  lv_obj_set_width(title, 1180);
++  lv_obj_set_width(title, 920);
+   lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+   const std::string saved_detail =
+       std::string(i18n::Translate(network.connected ? "Connected" : network.saved ? "Saved" : "Available")) + " / " + network.security;
+@@ -825,7 +825,7 @@ void SavedDialog(WifiUi *state, const WifiNetwork &network) {
+         Dispatch(state, std::move(request));
+       }, !network.connected);
+   lv_obj_set_pos(connect, 0, 240);
+-  lv_obj_set_size(connect, 1216, 116);
++  lv_obj_set_size(connect, 920, 116);
+   if (network.connected) {
+     lv_obj_set_style_bg_color(connect, kRedSoft, 0);
+     lv_obj_set_style_bg_color(connect, kMainSelected, LV_STATE_PRESSED);
+@@ -839,15 +839,15 @@ void SavedDialog(WifiUi *state, const WifiNetwork &network) {
+     Dispatch(state, std::move(request));
+   });
+   lv_obj_set_pos(forget, 0, 380);
+-  lv_obj_set_size(forget, 1216, 116);
++  lv_obj_set_size(forget, 920, 116);
+   if (!network.saved) lv_obj_add_flag(forget, LV_OBJ_FLAG_HIDDEN);
+   auto *ip = Button(sheet, "IP settings", [state, network, overlay] {
+     CloseOverlay(overlay); IpConfigDialog(state, network);
+   });
+-  lv_obj_set_pos(ip, 0, network.saved ? 520 : 380); lv_obj_set_size(ip, 1216, 116);
++  lv_obj_set_pos(ip, 0, network.saved ? 520 : 380); lv_obj_set_size(ip, 920, 116);
+   auto *cancel = Button(sheet, "Cancel", [overlay] { CloseOverlay(overlay); });
+   lv_obj_set_pos(cancel, 0, network.saved ? 660 : 520);
+-  lv_obj_set_size(cancel, 1216, 116);
++  lv_obj_set_size(cancel, 920, 116);
+   AnimateEnter(sheet, 0, 42);
+ }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,324 @@
+From 373faa77cc06e7c92a025d522caa1b0a68b3fb7e Mon Sep 17 00:00:00 2001
+From: ayusc <ayuschatterjee2003@gmail.com>
+Date: Wed, 2 Dec 2026 22:28:48 +0530
+Subject: [PATCH] aeraui: browser: auto-download and verify Lavapipe software
+ Vulkan runtime
+
+---
+ aeraui/features/browser/jail_main.cpp |  54 +++++++-
+ aeraui/features/browser/runtime.cpp   | 180 +++++++++++++++++++++++++-
+ 2 files changed, 230 insertions(+), 4 deletions(-)
+
+diff --git a/aeraui/features/browser/jail_main.cpp b/aeraui/features/browser/jail_main.cpp
+index e4941fd..392282c 100644
+--- a/aeraui/features/browser/jail_main.cpp
++++ b/aeraui/features/browser/jail_main.cpp
+@@ -375,6 +375,37 @@ int main(int argc, char **argv) {
+       Die("RetroArch compatibility mount point");
+     close(storage);
+   }
++  struct stat kgsl_stat{};
++  const bool has_kgsl = !stat("/dev/kgsl-3d0", &kgsl_stat) && S_ISCHR(kgsl_stat.st_mode);
++  const char *browser_sw_dir = nullptr;
++  if (browser && !has_kgsl) {
++    if (!access("/data/aera-recovery/browser-sw/lvp_icd.json", R_OK))
++      browser_sw_dir = "/data/aera-recovery/browser-sw";
++    else if (!access("/sdcard/AERA/browser-sw/lvp_icd.json", R_OK))
++      browser_sw_dir = "/sdcard/AERA/browser-sw";
++    else if (!access("/data/media/0/AERA/browser-sw/lvp_icd.json", R_OK))
++      browser_sw_dir = "/data/media/0/AERA/browser-sw";
++  }
++  if (browser_sw_dir) {
++    const int usr = openat(directory, "usr", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++    if (usr >= 0) {
++      const int lib = openat(usr, "lib", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++      if (lib >= 0) {
++        mkdirat(lib, "browser-sw", 0755);
++        close(lib);
++      }
++      const int share = openat(usr, "share", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++      if (share >= 0) {
++        const int fonts = openat(share, "fonts", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++        close(share);
++        if (fonts >= 0) {
++          mkdirat(fonts, "extra", 0755);
++          close(fonts);
++        }
++      }
++      close(usr);
++    }
++  }
+   if (!retroarch && !doom && !media && !recorder && !streams_media)
+     WriteResolverConfig(directory);
+   Check(fchmod(directory, 0755), "runtime root permissions");
+@@ -457,6 +488,18 @@ int main(int argc, char **argv) {
+       Check(minijail_bind(jail, "/data/aera-recovery/browser/profile",
+                           "/profile", 1),
+             "private browser profile");
++    if (browser_sw_dir) {
++      chmod(browser_sw_dir, 0755);
++      chmod((std::string(browser_sw_dir) + "/lvp_icd.json").c_str(), 0644);
++      Check(minijail_bind(jail, browser_sw_dir, "/usr/lib/browser-sw", 0),
++            "browser software Vulkan runtime");
++      const std::string extra_fonts = std::string(browser_sw_dir) + "/fonts";
++      if (!access(extra_fonts.c_str(), R_OK)) {
++        chmod(extra_fonts.c_str(), 0755);
++        Check(minijail_bind(jail, extra_fonts.c_str(), "/usr/share/fonts/extra", 0),
++              "browser extra fonts");
++      }
++    }
+   } else if (retroarch && !access("/sdcard/AERA", R_OK | W_OK)) {
+     // RetroArch receives only AERA's directory, never the rest of /sdcard.
+     // ROMs, saves, states and screenshots can persist under this narrow mount.
+@@ -551,17 +594,20 @@ int main(int argc, char **argv) {
+     // desktop service into a resolver failure before libc sends DNS.
+     const_cast<char *>("GIO_USE_PROXY_RESOLVER=dummy"),
+     const_cast<char *>("GIO_USE_NETWORK_MONITOR=base"),
+-    // WebKit coordinated graphics -> Mesa EGL -> Zink -> Turnip -> KGSL.
++    // WebKit coordinated graphics -> Mesa EGL -> Zink -> Turnip -> KGSL (or Lavapipe CPU Vulkan on non-Adreno).
+     // Output remains a WPE SHM frame; the browser never gets the recovery
+     // framebuffer or the trusted UI's EGL context.
+-    const_cast<char *>("VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.json"),
++    const_cast<char *>(browser_sw_dir
++        ? "VK_DRIVER_FILES=/usr/lib/browser-sw/lvp_icd.json"
++        : "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.json"),
+     const_cast<char *>("MESA_LOADER_DRIVER_OVERRIDE=zink"),
+     const_cast<char *>("LIBGL_DRIVERS_PATH=/usr/lib/dri"),
+     const_cast<char *>("EGL_PLATFORM=surfaceless"),
+     const_cast<char *>("ZINK_DESCRIPTORS=lazy"),
+     // Keep WebKit's independently updated video and page layers ordered on
+     // Turnip, and finish SHM readback before publishing the composed frame.
+-    const_cast<char *>("ZINK_DEBUG=sync,flushsync"),
++    // On CPU Lavapipe, avoid sync/flushsync pipeline stalls and enable 4 threads.
++    const_cast<char *>(browser_sw_dir ? "LP_NUM_THREADS=4" : "ZINK_DEBUG=sync,flushsync"),
+     const_cast<char *>("MESA_SHADER_CACHE_DISABLE=true"),
+     // Keep multimedia discovery completely inside the extracted runtime. The
+     // registry belongs in the private writable tmpfs; the runtime itself and
+@@ -577,6 +623,8 @@ int main(int argc, char **argv) {
+     const_cast<char *>("ICU_DATA=/usr/share/icu/76.1"),
+     const_cast<char *>("FONTCONFIG_PATH=/etc/fonts"),
+     const_cast<char *>("XKB_CONFIG_ROOT=/usr/share/X11/xkb"),
++    const_cast<char *>(browser_sw_dir ? "LIBGL_ALWAYS_SOFTWARE=1" : nullptr),
++    const_cast<char *>(browser_sw_dir ? "LD_LIBRARY_PATH=/usr/lib/browser-sw" : nullptr),
+     nullptr};
+   char *const retroarch_environment[] = {
+     const_cast<char *>("PATH=/usr/bin"), const_cast<char *>("HOME=/tmp"),
+diff --git a/aeraui/features/browser/runtime.cpp b/aeraui/features/browser/runtime.cpp
+index 7d80bd8..04e5455 100644
+--- a/aeraui/features/browser/runtime.cpp
++++ b/aeraui/features/browser/runtime.cpp
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ #include "runtime.hpp"
+ #include <aera_browser_payload.hpp>
+-#include "plugins/plugin_manager.hpp"
++#include "plugins/download.hpp"
+ #include <aeraui/i18n.hpp>
+ #include <algorithm>
+ #include <array>
+@@ -18,6 +18,7 @@
+ #include <sys/statfs.h>
+ #include <sys/statvfs.h>
+ #include <sys/sysinfo.h>
++#include <sys/wait.h>
+ #include <unistd.h>
+ #include <vector>
+ extern "C" {
+@@ -27,6 +28,12 @@ extern "C" {
+ namespace aeraui::web {
+ namespace {
+ constexpr unsigned long kTmpfs = 0x01021994, kRamfs = 0x858458f6;
++constexpr char kBrowserSwDir[] = "/data/aera-recovery/browser-sw";
++constexpr char kBrowserSwUrl[] =
++    "https://github.com/ayusc/recovery_xiaomi_gold/releases/download/browser-sw-v2/browser-sw-arm64.tar.gz";
++constexpr uint64_t kBrowserSwBytes = 79582504ULL;
++constexpr char kBrowserSwSha256[] =
++    "80c93d4f72fb3cbd35410e0bf4ada28de03bdde1343a8b25f546337148c4c3d4";
+ struct RuntimeSpec {
+   uint64_t compressed_bytes = 0;
+   uint64_t expanded_bytes = 0;
+@@ -355,10 +362,181 @@ void PreparePluginRuntime(Preparation &state, const char *id,
+   state.error.clear();
+ }
+ 
++bool VerifyFileSha256(const std::string &path, uint64_t expected_bytes,
++                      const char *expected_hash) {
++  struct stat info{};
++  if (lstat(path.c_str(), &info) || !S_ISREG(info.st_mode) ||
++      static_cast<uint64_t>(info.st_size) != expected_bytes) {
++    return false;
++  }
++  FD file(open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
++  if (file.value < 0) return false;
++  Hash hash;
++  std::array<uint8_t, 65536> buffer{};
++  uint64_t total = 0;
++  while (total < expected_bytes) {
++    const ssize_t count = read(file.value, buffer.data(), buffer.size());
++    if (count < 0 && errno == EINTR) continue;
++    if (count <= 0) return false;
++    hash.Add(buffer.data(), static_cast<size_t>(count));
++    total += static_cast<uint64_t>(count);
++  }
++  return total == expected_bytes && hash.Matches(expected_hash);
++}
++
++bool BrowserSwFilesPresent(const std::string &dir) {
++  return access((dir + "/lvp_icd.json").c_str(), R_OK) == 0 &&
++         access((dir + "/libvulkan_lvp.so").c_str(), R_OK) == 0 &&
++         access((dir + "/libLLVM.so.23.1").c_str(), R_OK) == 0 &&
++         access((dir + "/fonts/NotoSansDevanagari-Regular.ttf").c_str(), R_OK) == 0;
++}
++
++bool BrowserSwVerified(const std::string &dir) {
++  if (!BrowserSwFilesPresent(dir)) return false;
++  chmod(dir.c_str(), 0755);
++  chmod((dir + "/lvp_icd.json").c_str(), 0644);
++  FD marker(open((dir + "/.verified").c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
++  if (marker.value < 0) return false;
++  char buf[128]{};
++  const ssize_t n = read(marker.value, buf, sizeof(buf) - 1);
++  if (n < 64) return false;
++  return strncmp(buf, kBrowserSwSha256, 64) == 0;
++}
++
++bool ExtractTarGz(const std::string &archive, const std::string &dest) {
++  const pid_t child = fork();
++  if (child < 0) return false;
++  if (!child) {
++    const int null_fd = open("/dev/null", O_RDWR);
++    if (null_fd >= 0) {
++      dup2(null_fd, STDIN_FILENO);
++      dup2(null_fd, STDOUT_FILENO);
++      dup2(null_fd, STDERR_FILENO);
++      if (null_fd > STDERR_FILENO) close(null_fd);
++    }
++    execl("/sbin/busybox", "busybox", "tar", "-xzf", archive.c_str(), "-C",
++          dest.c_str(), nullptr);
++    execl("/system/bin/tar", "tar", "-xzf", archive.c_str(), "-C",
++          dest.c_str(), nullptr);
++    _exit(127);
++  }
++  int status = 0;
++  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
++  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
++}
++
++bool EnsureSoftwareVulkanRuntime(Preparation &state) {
++  struct stat kgsl{};
++  if (!stat("/dev/kgsl-3d0", &kgsl) && S_ISCHR(kgsl.st_mode)) return true;
++  const std::string dir = kBrowserSwDir;
++  if (BrowserSwVerified(dir)) return true;
++
++  mkdir("/data/aera-recovery", 0700);
++  mkdir(dir.c_str(), 0755);
++  chmod(dir.c_str(), 0755);
++
++  const std::string archive = dir + "/browser-sw-arm64.tar.gz";
++  const std::string tmp_archive = archive + ".tmp";
++  if (!VerifyFileSha256(archive, kBrowserSwBytes, kBrowserSwSha256)) {
++    unlink(archive.c_str());
++    unlink(tmp_archive.c_str());
++    state.progress.store(5);
++    if (!plugins::transport::Download(kBrowserSwUrl, tmp_archive,
++                                      kBrowserSwBytes + 1024ULL * 1024ULL,
++                                      nullptr, 0, 0, kBrowserSwBytes) ||
++        !VerifyFileSha256(tmp_archive, kBrowserSwBytes, kBrowserSwSha256)) {
++      unlink(tmp_archive.c_str());
++      state.error =
++          "Could not download software GPU runtime. Connect Wi-Fi and retry.";
++      return false;
++    }
++    if (rename(tmp_archive.c_str(), archive.c_str()) != 0) {
++      unlink(tmp_archive.c_str());
++      state.error = "Could not save software GPU runtime.";
++      return false;
++    }
++  }
++  if (state.cancel.load()) {
++    state.error = "Browser preparation cancelled.";
++    return false;
++  }
++
++  state.progress.store(15);
++  const std::string staging = dir + "/.staging";
++  {
++    FD old_stage(open(staging.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
++    if (old_stage.value >= 0) ClearDirectory(old_stage.value);
++    rmdir(staging.c_str());
++  }
++  if (mkdir(staging.c_str(), 0755) != 0 && errno != EEXIST) {
++    state.error = "Could not create software GPU staging directory.";
++    return false;
++  }
++  if (!ExtractTarGz(archive, staging) || !BrowserSwFilesPresent(staging)) {
++    FD old_stage(open(staging.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
++    if (old_stage.value >= 0) ClearDirectory(old_stage.value);
++    rmdir(staging.c_str());
++    unlink(archive.c_str());
++    state.error = "Software GPU archive is corrupt and could not be extracted.";
++    return false;
++  }
++
++  DIR *stage_dir = opendir(staging.c_str());
++  if (!stage_dir) {
++    state.error = "Could not open software GPU staging directory.";
++    return false;
++  }
++  while (auto *entry = readdir(stage_dir)) {
++    if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
++    const std::string src = staging + "/" + entry->d_name;
++    const std::string dst = dir + "/" + entry->d_name;
++    struct stat st{};
++    if (lstat(dst.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
++      FD old_sub(open(dst.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
++      if (old_sub.value >= 0) ClearDirectory(old_sub.value);
++      rmdir(dst.c_str());
++    } else {
++      unlink(dst.c_str());
++    }
++    if (rename(src.c_str(), dst.c_str()) == 0) {
++      if (strcmp(entry->d_name, "fonts") == 0) {
++        chmod(dst.c_str(), 0755);
++        if (DIR *fdir = opendir(dst.c_str())) {
++          while (auto *fe = readdir(fdir)) {
++            if (!strcmp(fe->d_name, ".") || !strcmp(fe->d_name, "..")) continue;
++            chmod((dst + "/" + fe->d_name).c_str(), 0644);
++          }
++          closedir(fdir);
++        }
++      } else {
++        chmod(dst.c_str(), strcmp(entry->d_name, "lvp_icd.json") == 0 ? 0644 : 0755);
++      }
++    }
++  }
++  closedir(stage_dir);
++  rmdir(staging.c_str());
++  unlink(archive.c_str());
++
++  const std::string marker_tmp = dir + "/.verified.tmp";
++  const std::string marker = dir + "/.verified";
++  FD out(open(marker_tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
++  if (out.value >= 0) {
++    const std::string text = std::string(kBrowserSwSha256) + "\n";
++    if (write(out.value, text.data(), text.size()) == static_cast<ssize_t>(text.size())) {
++      rename(marker_tmp.c_str(), marker.c_str());
++    } else {
++      unlink(marker_tmp.c_str());
++    }
++  }
++  chmod(dir.c_str(), 0755);
++  return BrowserSwVerified(dir);
++}
++
+ void PrepareRuntime(Preparation &state, const char *payload, const char *parent) {
+   // RAII publishes completion even on a normal early return. No worker touches LVGL.
+   struct Completion { Preparation &s; ~Completion() { s.done.store(true, std::memory_order_release); } } done{state};
+   state.error = "Browser runtime could not be prepared.";
++  if ((!payload || !*payload) && !EnsureSoftwareVulkanRuntime(state)) return;
+   RuntimeSpec spec;
+   std::string selected;
+   if (payload && *payload) {
+-- 
+2.43.0
+

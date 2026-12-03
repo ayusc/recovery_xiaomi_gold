@@ -1,0 +1,59 @@
+From a4eff327ddcd572e723dcc5b6a72e60ec324fe5b Mon Sep 17 00:00:00 2001
+From: ayusc <ayuschatterjee2003@gmail.com>
+Date: Wed, 2 Dec 2026 18:32:42 +0530
+Subject: [PATCH 5/7] aeraui: grant AID_INET and world-readable resolv.conf to
+ streams and telegram jails
+
+---
+ aeraui/features/browser/jail_main.cpp | 19 +++++++++++++------
+ 1 file changed, 13 insertions(+), 6 deletions(-)
+
+diff --git a/aeraui/features/browser/jail_main.cpp b/aeraui/features/browser/jail_main.cpp
+index f3fbfe9..e4941fd 100644
+--- a/aeraui/features/browser/jail_main.cpp
++++ b/aeraui/features/browser/jail_main.cpp
+@@ -216,6 +216,7 @@ static void WriteResolverConfig(int root) {
+                             O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+   close(etc);
+   if (output < 0) Die("browser resolver file");
++  fchmod(output, 0644);
+   size_t offset = 0;
+   while (offset < contents.size()) {
+     const ssize_t written = write(output, contents.data() + offset, contents.size() - offset);
+@@ -413,6 +414,8 @@ int main(int argc, char **argv) {
+       !lstat("/etc/resolv.conf", &resolver_info) && S_ISREG(resolver_info.st_mode) &&
+       resolver_info.st_uid == 0 && !statfs("/etc/resolv.conf", &resolver_fs) &&
+       (resolver_fs.f_type == 0x01021994 || resolver_fs.f_type == 0x858458f6)) {
++    // Ensure unprivileged jailed clients can read the bind-mounted resolver.
++    chmod("/etc/resolv.conf", 0644);
+     // Keep DNS live across WLAN/mobile handovers without giving the client
+     // write access to recovery's resolver or exposing the host /etc directory.
+     Check(minijail_bind(jail, "/etc/resolv.conf", "/etc/resolv.conf", 0), "live read-only resolver");
+@@ -504,14 +507,18 @@ int main(int argc, char **argv) {
+       recorder ? kRecorderUid :
+       doom ? kDoomUid :
+       kBrowserUid);
+-  // Android kernels gate Internet sockets through AID_INET. Grant that one
+-  // non-storage group only to the browser; media plugins retain their narrow
+-  // media_rw access and every other mode clears supplementary groups.
++  // Android kernels gate Internet sockets through AID_INET. Grant AID_INET to
++  // network-capable jails (browser, telegram, streams) and media_rw to media
++  // plugins that read/write shared storage.
++  const bool network_access = browser || telegram || streams_media || streams_engine;
+   const bool media_access = retroarch || doom || telegram || media || recorder ||
+       streams_media || streams_engine;
+-  const gid_t group = browser ? kInetGid : (media_access ? kMediaRwGid : 0);
+-  minijail_set_supplementary_gids(jail, (browser || media_access) ? 1 : 0,
+-                                  &group);
++  gid_t groups[2]{};
++  size_t group_count = 0;
++  if (network_access) groups[group_count++] = kInetGid;
++  if (media_access) groups[group_count++] = kMediaRwGid;
++  if (group_count > 0)
++    minijail_set_supplementary_gids(jail, group_count, groups);
+   minijail_use_caps(jail, 0);
+   minijail_no_new_privs(jail);
+   const bool probe = !strcmp(argv[1], "--probe");
+-- 
+2.43.0
+

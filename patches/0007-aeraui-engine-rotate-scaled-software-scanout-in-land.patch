@@ -1,0 +1,67 @@
+From ea37654a3ca1e9ddb7372f7d5413a8b43c1f446d Mon Sep 17 00:00:00 2001
+From: ayusc <ayuschatterjee2003@gmail.com>
+Date: Wed, 2 Dec 2026 22:07:12 +0530
+Subject: [PATCH 7/8] aeraui: engine: match landscape software scanout rotation
+ with touch
+
+---
+ aeraui/core/engine.cpp | 40 +++++++++++++++++++++++++++++++++-------
+ 1 file changed, 33 insertions(+), 7 deletions(-)
+
+diff --git a/aeraui/core/engine.cpp b/aeraui/core/engine.cpp
+index 08e6be9..8cdba50 100644
+--- a/aeraui/core/engine.cpp
++++ b/aeraui/core/engine.cpp
+@@ -3875,16 +3875,42 @@ private:
+     // optional Adreno renderer cannot start. It deliberately favors a small,
+     // dependency-free nearest-neighbour fallback over making recovery fail.
+     const auto *source = reinterpret_cast<const uint32_t *>(pixels);
+-    for (int32_t y = 0; y < physical_height_; ++y) {
+-      const int32_t source_y = static_cast<int32_t>(
+-          static_cast<int64_t>(y) * height_ / physical_height_);
+-      auto *destination = reinterpret_cast<uint32_t *>(
+-          surface->data + static_cast<size_t>(y) * surface->row_bytes);
++    if (physical_width_ <= 0 || physical_height_ <= 0 || width_ <= 0 || height_ <= 0)
++      return false;
++    if (landscape_) {
++      std::vector<int32_t> source_y_lut(static_cast<size_t>(physical_width_));
+       for (int32_t x = 0; x < physical_width_; ++x) {
++        source_y_lut[static_cast<size_t>(x)] = static_cast<int32_t>(
++            static_cast<int64_t>(x) * width_ / physical_width_);
++      }
++      for (int32_t y = 0; y < physical_height_; ++y) {
+         const int32_t source_x = static_cast<int32_t>(
++            static_cast<int64_t>(physical_height_ - 1 - y) * height_ /
++            physical_height_);
++        auto *destination = reinterpret_cast<uint32_t *>(
++            surface->data + static_cast<size_t>(y) * surface->row_bytes);
++        const auto *lut = source_y_lut.data();
++        for (int32_t x = 0; x < physical_width_; ++x) {
++          destination[x] = source[static_cast<size_t>(lut[x]) * height_ +
++                                  source_x];
++        }
++      }
++    } else {
++      std::vector<int32_t> source_x_lut(static_cast<size_t>(physical_width_));
++      for (int32_t x = 0; x < physical_width_; ++x) {
++        source_x_lut[static_cast<size_t>(x)] = static_cast<int32_t>(
+             static_cast<int64_t>(x) * width_ / physical_width_);
+-        destination[x] = source[static_cast<size_t>(source_y) * width_ +
+-                                source_x];
++      }
++      for (int32_t y = 0; y < physical_height_; ++y) {
++        const int32_t source_y = static_cast<int32_t>(
++            static_cast<int64_t>(y) * height_ / physical_height_);
++        auto *destination = reinterpret_cast<uint32_t *>(
++            surface->data + static_cast<size_t>(y) * surface->row_bytes);
++        const auto *row = source + static_cast<size_t>(source_y) * width_;
++        const auto *lut = source_x_lut.data();
++        for (int32_t x = 0; x < physical_width_; ++x) {
++          destination[x] = row[lut[x]];
++        }
+       }
+     }
+     if (gr_drm_present(target) != 0) return false;
+-- 
+2.43.0
+

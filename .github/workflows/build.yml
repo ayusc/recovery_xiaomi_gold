@@ -1,0 +1,427 @@
+name: AERA Builder
+
+on:
+  push:
+    branches:
+      - "main"
+    paths-ignore:
+      - "README.md"
+      - ".gitignore"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build AERA Recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      SYNC_URL: "https://github.com/AERA-Recovery/android_manifest.git"
+      MANIFEST_BRANCH: "aera-16.0"
+      DEVICE_TREE_URL: "https://github.com/ayusc/recovery_xiaomi_gold"
+      DEVICE_TREE_BRANCH: "main"
+      DEVICE_PATH: "device/xiaomi/gold"
+      LUNCH_PRODUCT: "aera_gold-bp2a"
+      BUILD_TYPE: "eng"
+      BUILD_TARGET: "vendorbootimage"
+      SWAP_SIZE_GB: "26"
+      JAVA_VERSION: "11"
+      PUBLISH_RELEASE: "true"
+      RELEASE_NOTE: ""
+      AERA_BUILD_TYPE: "Beta"
+      AERA_BUILD_STATUS: "Unofficial"
+      OF_ADVANCED_SECURITY: "0"
+      AERA_ADVANCED_SECURITY: "0"
+
+    steps:
+      - name: Cleanup
+        uses: rokibhasansagar/slimhub_actions@main
+        with:
+          retain: "gh"
+
+      - name: Initialize workspace
+        run: |
+          set -euo pipefail
+          sudo systemctl stop systemd-oomd 2>/dev/null || true
+          sudo systemctl disable --now systemd-oomd 2>/dev/null || true
+          sudo systemctl mask systemd-oomd 2>/dev/null || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /usr/share/swift /usr/local/graalvm /usr/lib/jvm/temurin-* /opt/hostedtoolcache /usr/local/share/powershell /usr/local/lib/node_modules /var/lib/docker 2>/dev/null || true
+          docker system prune -af 2>/dev/null || true
+          sudo apt-get clean 2>/dev/null || true
+
+          [[ "$SWAP_SIZE_GB" =~ ^[0-9]+$ ]] || { echo "::error::SWAP_SIZE_GB must be a whole number"; exit 1; }
+          [[ "$LUNCH_PRODUCT" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "::error::LUNCH_PRODUCT contains invalid characters"; exit 1; }
+          case "$DEVICE_PATH" in
+            /* | *..*) echo "::error::DEVICE_PATH must be a relative path"; exit 1 ;;
+          esac
+
+          git config --global user.name "Ayus"
+          git config --global user.email "ayuschatterjee2003@gmail.com"
+          git config --global --add safe.directory '*'
+
+          src="$GITHUB_WORKSPACE/workspace/$MANIFEST_BRANCH"
+          mkdir -p "$src"
+
+          cat > "$RUNNER_TEMP/resources.sh" <<'EOF'
+          echo "========== ${1^^} RESOURCE DIAGNOSTICS =========="
+
+          echo "CPU cores available:"
+          nproc
+
+          echo "CPU cores installed:"
+          nproc --all
+
+          echo "Memory:"
+          free -h
+
+          echo "Swap:"
+          swapon --show
+
+          echo "Disk:"
+          df -h
+
+          for f in memory.events memory.peak; do
+            echo "Cgroup $f:"
+            if [ -f "/sys/fs/cgroup/$f" ]; then
+              cat "/sys/fs/cgroup/$f"
+            else
+              echo "$f unavailable"
+            fi
+          done
+
+          echo "Kernel OOM messages:"
+          sudo dmesg -T 2>/dev/null | grep -iE 'oom|out of memory|killed process' | tail -30 || true
+
+          echo "===================================================="
+          EOF
+
+          {
+            echo "JOB_START=$(date +%s)"
+            echo "SRC_DIR=$src"
+            echo "RESOURCES_SH=$RUNNER_TEMP/resources.sh"
+            echo "RELEASE_DIR=$RUNNER_TEMP/release"
+            echo "NOTES_FILE=$RUNNER_TEMP/notes.md"
+            echo "BUILD_LOG=$RUNNER_TEMP/build_logs.txt"
+            echo "PATCH_REJECT_DIR=$RUNNER_TEMP/patch-rejects"
+            echo "BUILD_MARK=$RUNNER_TEMP/build.start"
+            echo "LUNCH_COMBO=${LUNCH_PRODUCT}-${BUILD_TYPE}"
+          } >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+
+          sudo apt-get install -y \
+            gh git aria2 ccache python3 python-is-python3 bc bison build-essential \
+            curl flex g++-multilib gcc-multilib gnupg gperf imagemagick \
+            lib32ncurses-dev lib32readline-dev lib32z1-dev liblz4-tool \
+            libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils \
+            lzop pngcrush rsync schedtool squashfs-tools xsltproc zip \
+            zlib1g-dev unzip openssh-server tmux binutils-aarch64-linux-gnu
+
+          sudo curl --create-dirs -fsSL --retry 5 --retry-all-errors \
+            -o /usr/local/bin/repo \
+            https://storage.googleapis.com/git-repo-downloads/repo
+
+          sudo chmod a+rx /usr/local/bin/repo
+
+          repo --version
+
+      - name: Install OpenJDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Sync AERA source
+        run: |
+          set -euo pipefail
+          cd "$SRC_DIR"
+          t0=$(date +%s)
+
+          repo init --depth=1 -u "$SYNC_URL" -b "$MANIFEST_BRANCH"
+          repo sync -c --force-sync --no-clone-bundle --no-tags -j"$(nproc)"
+
+          version="$(sed -nE 's/^[[:space:]]*AERA_INTERNAL_RELEASE[[:space:]]*:?=[[:space:]]*//p' bootable/recovery/aera_build.mk | head -n1)"
+          {
+            echo "SYNC_SECONDS=$(( $(date +%s) - t0 ))"
+            echo "MANIFEST_SHA=$(git -C .repo/manifests rev-parse --short=10 HEAD)"
+            echo "RECOVERY_SHA=$(git -C bootable/recovery rev-parse --short=10 HEAD)"
+            echo "AERA_RELEASE_VERSION=${version:-unknown}"
+          } >> "$GITHUB_ENV"
+          df -h "$SRC_DIR"
+
+      - name: Clone device tree
+        run: |
+          set -euo pipefail
+          cd "$SRC_DIR"
+          if ! git clone --depth=1 --branch "$DEVICE_TREE_BRANCH" "$DEVICE_TREE_URL" "$DEVICE_PATH"; then
+            echo "::error::Cannot clone branch '$DEVICE_TREE_BRANCH' of $DEVICE_TREE_URL"
+            exit 1
+          fi
+          url="${DEVICE_TREE_URL%/}"
+          {
+            echo "DT_URL=${url%.git}"
+            echo "DT_SHA=$(git -C "$DEVICE_PATH" rev-parse HEAD)"
+          } >> "$GITHUB_ENV"
+
+          if command -v aarch64-linux-gnu-strip &>/dev/null; then
+            echo "Stripping debug symbols from kernel modules..."
+            aarch64-linux-gnu-strip --strip-debug "$DEVICE_PATH"/recovery/root/lib/modules/*.ko 2>/dev/null || true
+          fi
+
+      - name: Applying Patches
+        run: |
+          set -euo pipefail
+          cd "$SRC_DIR"
+          patch_dir="$DEVICE_PATH/patches"
+          recovery_dir="bootable/recovery"
+          mkdir -p "$PATCH_REJECT_DIR"
+
+          shopt -s nullglob
+          patches=("$patch_dir"/*.patch)
+          shopt -u nullglob
+
+          if [ "${#patches[@]}" -eq 0 ]; then
+            echo "No patches found in $patch_dir"
+            exit 0
+          fi
+
+          failed=0
+          for patch in "${patches[@]}"; do
+            patch="$(realpath "$patch")"
+            patch_name="$(basename "$patch")"
+            if git -C "$recovery_dir" apply --reverse --check "$patch" >/dev/null 2>&1; then
+              echo "SKIP (already applied cleanly): $patch_name"
+            elif git -C "$recovery_dir" apply --check "$patch" 2>&1; then
+              git -C "$recovery_dir" apply "$patch"
+              echo "OK (clean git apply, zero fuzz/hunks): $patch_name"
+            else
+              echo "::error::Patch failed clean git apply (hunk/context mismatch): $patch_name"
+              git -C "$recovery_dir" apply --reject --whitespace=nowarn "$patch" || true
+              failed=1
+            fi
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            echo "Collecting patch reject files..."
+            (
+              cd "$recovery_dir"
+              find . -name '*.rej' -exec cp --parents {} "$PATCH_REJECT_DIR/" \;
+              find . -name '*.rej' -print
+            )
+            exit 1
+          fi
+
+      - name: Upload patch rejects
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: patch-rejects
+          path: ${{ env.PATCH_REJECT_DIR }}
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Set Swap Space
+        if: ${{ env.SWAP_SIZE_GB != '0' }}
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: ${{ env.SWAP_SIZE_GB }}
+
+      - name: Show system resources before build
+        run: bash "$RESOURCES_SH" pre-build
+
+      - name: Setup ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ env.MANIFEST_BRANCH }}-${{ env.LUNCH_PRODUCT }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ env.MANIFEST_BRANCH }}-${{ env.LUNCH_PRODUCT }}-
+            ccache-${{ env.MANIFEST_BRANCH }}-twrp_gold-bp2a-
+
+      - name: Build AERA Recovery
+        run: |
+          cd "$SRC_DIR"
+
+          # Protect GitHub runner agent from OOM and CPU/IO/memory starvation
+          for pid in $(pgrep -f 'Runner\.(Worker|Listener)' || true); do
+            echo -900 | sudo tee "/proc/$pid/oom_score_adj" >/dev/null 2>&1 || true
+            sudo renice -n -10 -p "$pid" >/dev/null 2>&1 || true
+            sudo ionice -c 2 -n 0 -p "$pid" >/dev/null 2>&1 || true
+          done
+
+          # Enable compressed zram swap (priority 100) ahead of disk swapfile
+          if sudo modprobe zram 2>/dev/null && [ -b /dev/zram0 ]; then
+            echo lz4 | sudo tee /sys/block/zram0/comp_algorithm >/dev/null 2>&1 || true
+            echo 4G | sudo tee /sys/block/zram0/disksize >/dev/null 2>&1 || true
+            sudo mkswap /dev/zram0 >/dev/null 2>&1 && sudo swapon -p 100 /dev/zram0 >/dev/null 2>&1 || true
+          fi
+          sudo sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true
+          sync && echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null 2>&1 || true
+
+          set +e
+          source build/envsetup.sh
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export LC_ALL="C"
+          export GOMEMLIMIT=12GiB
+          export GOGC=50
+          export MALLOC_ARENA_MAX=2
+          export USE_CCACHE=1
+          export CCACHE_EXEC=/usr/bin/ccache
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_COMPRESS=1
+          export CCACHE_COMPRESSLEVEL=3
+          export CCACHE_SLOPPINESS=time_macros,include_file_mtime,file_macro
+          ccache -M 4G
+          ccache -z
+          set -e
+
+          lunch "$LUNCH_COMBO" || { echo "::error::lunch $LUNCH_COMBO failed"; exit 1; }
+          echo "PRODUCT_OUT=$OUT" >> "$GITHUB_ENV"
+
+          touch "$BUILD_MARK"
+          t0=$(date +%s)
+
+          # Background heartbeat logger to prevent silence timeouts and track resources
+          (
+            while [ ! -f "$RUNNER_TEMP/build.done" ]; do
+              sleep 60
+              echo "[$(date -u +%T)] Build in progress... $(free -h | awk '/Mem:/ {print "Mem: "$3"/"$2} /Swap:/ {print "Swap: "$3"/"$2}') | Load: $(cut -d' ' -f1-3 /proc/loadavg) | Disk avail: $(df -h / | awk 'NR==2 {print $4}')"
+            done
+          ) &
+          HEARTBEAT_PID=$!
+
+          CORES=$(nproc --all)
+          export JOBS=$(( CORES > 2 ? CORES - 1 : CORES ))
+          renice -n 10 -p $$ >/dev/null 2>&1 || true
+          ionice -c 2 -n 7 -p $$ >/dev/null 2>&1 || true
+
+          BUILD_STATUS=0
+          if sudo -E systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" \
+               -p MemoryHigh=11500M -p MemoryMax=12500M -p MemorySwapMax=infinity true 2>/dev/null; then
+            echo "Running build inside 11.5G/12.5G systemd memory cgroup to keep runner responsive"
+            sudo -E systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" \
+              -p MemoryHigh=11500M -p MemoryMax=12500M -p MemorySwapMax=infinity \
+              bash -c 'set +e; source build/envsetup.sh >/dev/null; lunch "$LUNCH_COMBO" >/dev/null || exit 1; mka adbd "$BUILD_TARGET" -j"$JOBS"' \
+              2>&1 | tee "$BUILD_LOG" || BUILD_STATUS=$?
+          else
+            mka adbd "$BUILD_TARGET" -j"$JOBS" 2>&1 | tee "$BUILD_LOG" || BUILD_STATUS=$?
+          fi
+
+          touch "$RUNNER_TEMP/build.done"
+          kill "$HEARTBEAT_PID" 2>/dev/null || true
+
+          if [ "$BUILD_STATUS" -ne 0 ]; then
+            echo "::error::Build failed for $LUNCH_COMBO (exit code $BUILD_STATUS)"
+            ccache -s
+            exit 1
+          fi
+
+          ccache -s
+          echo "BUILD_SECONDS=$(( $(date +%s) - t0 ))" >> "$GITHUB_ENV"
+
+      - name: Show system resources after build
+        if: always()
+        run: bash "$RESOURCES_SH" post-build
+
+      - name: Collect outputs and release notes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RELEASE_DIR"
+          codename="${DEVICE_PATH##*/}"
+
+          # Only vendor_boot.img is kept for release output
+          if [ -f "$PRODUCT_OUT/vendor_boot.img" ]; then
+            cp -f "$PRODUCT_OUT/vendor_boot.img" "$RELEASE_DIR/vendor_boot.img"
+          fi
+
+          [ -n "$(ls -A "$RELEASE_DIR")" ] || { echo "::error::No build outputs found in $PRODUCT_OUT"; exit 1; }
+
+          fmt() { printf '%dh %02dm %02ds' $(($1 / 3600)) $(($1 % 3600 / 60)) $(($1 % 60)); }
+          total=$(( $(date +%s) - JOB_START ))
+          built_at="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          codename="${DEVICE_PATH##*/}"
+
+          tag="aera-${codename}-$(date -u +%Y%m%d)-${GITHUB_RUN_NUMBER}"
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then tag="${tag}-${GITHUB_RUN_ATTEMPT}"; fi
+
+          files=""
+          for f in "$RELEASE_DIR"/*; do
+            files+="| $(basename "$f") | $(du -h "$f" | cut -f1) | \`$(sha256sum "$f" | cut -d' ' -f1)\` |"$'\n'
+          done
+
+          {
+            if [ -n "$RELEASE_NOTE" ]; then printf '%s\n\n' "$RELEASE_NOTE"; fi
+            cat <<EOF
+          ## AERA ${AERA_RELEASE_VERSION} for ${codename}
+
+          Unofficial automated build.
+
+          ### Build details
+          | | |
+          |---|---|
+          | Built | ${built_at} |
+          | Build time | $(fmt "$BUILD_SECONDS") |
+          | Sync time | $(fmt "$SYNC_SECONDS") |
+          | Total workflow time | $(fmt "$total") |
+          | Manifest | ${MANIFEST_BRANCH} (\`${MANIFEST_SHA}\`) |
+          | Recovery source | \`${RECOVERY_SHA}\` |
+          | Lunch | \`${LUNCH_COMBO}\` |
+          | Target | \`mka adbd ${BUILD_TARGET}\` |
+          | Workflow run | [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |
+
+          ### Device tree
+          [${DT_URL}](${DT_URL}/tree/${DEVICE_TREE_BRANCH}), branch \`${DEVICE_TREE_BRANCH}\`, commit [\`${DT_SHA:0:10}\`](${DT_URL}/commit/${DT_SHA})
+
+          ### Files
+          | File | Size | SHA-256 |
+          |---|---|---|
+          ${files}
+          EOF
+          } > "$NOTES_FILE"
+
+          {
+            echo "CODENAME=$codename"
+            echo "RELEASE_TAG=$tag"
+            echo "RELEASE_TITLE=AERA ${AERA_RELEASE_VERSION} | ${codename} | ${built_at}"
+          } >> "$GITHUB_ENV"
+          cat "$NOTES_FILE" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: vendor_boot.img
+          path: ${{ env.RELEASE_DIR }}/vendor_boot.img
+          if-no-files-found: error
+
+      - name: Publish release
+        if: ${{ env.PUBLISH_RELEASE == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! command -v gh &>/dev/null; then
+            sudo apt-get update && sudo apt-get install -y gh
+          fi
+          gh release create "$RELEASE_TAG" "$RELEASE_DIR"/* \
+            --title "$RELEASE_TITLE" \
+            --notes-file "$NOTES_FILE" \
+            --target "$GITHUB_SHA"
+
+      - name: Upload build log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: build_logs.txt
+          path: ${{ env.BUILD_LOG }}
+          if-no-files-found: ignore
+          retention-days: 7
