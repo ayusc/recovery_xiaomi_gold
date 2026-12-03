@@ -203,6 +203,23 @@ fi
     done
 ) &
 
+# Stage SiPA speaker amp firmware from vendor partition before loading snd-soc-sipa.ko
+if [ ! -f /vendor/firmware/sipa.bin ]; then
+    slot=$(getprop ro.boot.slot_suffix 2>/dev/null)
+    mkdir -p /tmp/.v_fw /vendor/firmware 2>/dev/null
+    for vdev in "/dev/block/mapper/vendor${slot}" "/dev/block/mapper/vendor"; do
+        if [ -b "$vdev" ] && mount -o ro "$vdev" /tmp/.v_fw 2>/dev/null; then
+            if [ -f /tmp/.v_fw/firmware/sipa.bin ]; then
+                cp /tmp/.v_fw/firmware/sipa.bin /vendor/firmware/sipa.bin 2>/dev/null
+                chmod 0644 /vendor/firmware/sipa.bin 2>/dev/null
+            fi
+            umount /tmp/.v_fw 2>/dev/null
+            break
+        fi
+    done
+    rmdir /tmp/.v_fw 2>/dev/null
+fi
+
 # Load MediaTek MT6833 ASoC audio drivers from /vendor_dlkm so sound card comes up
 for m in nvmem-mt635x-efuse.ko mtk-mbox.ko mtk_rpmsg_mbox.ko mtk_tinysys_ipi.ko \
          mtk-btcvsd.ko extdev_io_class.ko snd-soc-rt5509.ko mtk-sp-spk-amp.ko \
