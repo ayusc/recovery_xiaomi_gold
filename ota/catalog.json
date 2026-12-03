@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "devices": {
+    "gold": {
+      "version": "R1.0",
+      "build_type": "Beta",
+      "build_time": 0,
+      "filename": "aera-gold-ota.zip",
+      "size": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "url": "https://github.com/ayusc/recovery_xiaomi_gold/releases",
+      "changelog": [
+        "Update this file with a release zip URL, size, sha256, and build_time to enable OTA updates."
+      ]
+    }
+  }
+}

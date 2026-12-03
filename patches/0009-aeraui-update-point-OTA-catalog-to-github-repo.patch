@@ -1,0 +1,28 @@
+From dfb3e6f8d94fa20729561f62d69aee1bf9334e97 Mon Sep 17 00:00:00 2001
+From: Ayus Chatterjee <ayuschatterjee2003@gmail.com>
+Date: Thu, 3 Dec 2026 17:34:02 +0530
+Subject: [PATCH] aeraui: update: point OTA catalog to github repo
+
+---
+ aeraui/features/update/update_manager.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/aeraui/features/update/update_manager.cpp b/aeraui/features/update/update_manager.cpp
+index ce3ca64..be8528f 100644
+--- a/aeraui/features/update/update_manager.cpp
++++ b/aeraui/features/update/update_manager.cpp
+@@ -35,9 +35,9 @@ namespace {
+ 
+ constexpr char kLogTag[] = "AERAUpdate";
+ constexpr char kStableCatalogUrl[] =
+-    "https://aera-recovery.com/catalog.json";
++    "https://raw.githubusercontent.com/ayusc/recovery_xiaomi_gold/main/ota/catalog.json";
+ constexpr char kNightlyCatalogUrl[] =
+-    "https://aera-recovery.com/catalog-nightly.json";
++    "https://raw.githubusercontent.com/ayusc/recovery_xiaomi_gold/main/ota/catalog.json";
+ constexpr char kCatalogPath[] = "/tmp/aera-update-catalog.json";
+ constexpr char kUpdateRoot[] = "/sdcard/AERA/Updates";
+ constexpr uint64_t kMaxCatalog = 1024 * 1024;
+-- 
+2.43.0
+
