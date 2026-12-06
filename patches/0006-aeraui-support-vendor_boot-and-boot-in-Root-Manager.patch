@@ -1,19 +1,19 @@
-From 24cb7e823eeb46f77cb7e055ef7275b7e09f941c Mon Sep 17 00:00:00 2001
-From: ayusc <ayuschatterjee2003@gmail.com>
-Date: Wed, 2 Dec 2026 17:06:53 +0530
-Subject: [PATCH 6/8] aeraui: support vendor_boot and boot in Root Manager
+From 36acfdde4fd4d115aa445bf9bca4656de0ccebd4 Mon Sep 17 00:00:00 2001
+From: Ayus Chatterjee <ayuschatterjee2003@gmail.com>
+Date: Sun, 6 Dec 2026 13:20:29 +0530
+Subject: [PATCH] aeraui: support vendor_boot and boot in Root Manager
 
 ---
- aeraui/features/root/root_manager.cpp | 109 ++++++++++++++++----------
+ aeraui/features/root/root_manager.cpp | 194 ++++++++++++++++++++------
  aeraui/features/root/root_manager.hpp |   1 +
- aeraui/scenes/root_manager_scene.cpp  |  32 +++++---
- 3 files changed, 91 insertions(+), 51 deletions(-)
+ aeraui/scenes/root_manager_scene.cpp  |  32 +++--
+ 3 files changed, 176 insertions(+), 51 deletions(-)
 
 diff --git a/aeraui/features/root/root_manager.cpp b/aeraui/features/root/root_manager.cpp
-index 8f19ca3..50e1db8 100644
+index 8f19ca3..7a9938b 100644
 --- a/aeraui/features/root/root_manager.cpp
 +++ b/aeraui/features/root/root_manager.cpp
-@@ -1106,8 +1106,13 @@ bool InstallManager(Provider provider, Progress &progress) {
+@@ -1106,8 +1106,87 @@ bool InstallManager(Provider provider, Progress &progress) {
    return true;
  }
  
@@ -26,10 +26,84 @@ index 8f19ca3..50e1db8 100644
 +
 +std::string TargetPartitionForSlot(const std::string &) {
 +  return "vendor_boot";
++}
++
++bool FixVendorBootRecoveryRamdisk(const std::string &image, uint64_t partition_size,
++                                  std::string *error) {
++  const std::string dir = std::string(kWork) + "/vb-fix";
++  if (!EnsureDirectory(kWork) || !EnsureDirectory(dir)) {
++    if (error) *error = "Could not create vendor_boot work directory.";
++    return false;
++  }
++  const std::string staged = dir + "/patched.img";
++  const std::string repacked = dir + "/repacked.img";
++  for (const char *f : {"patched.img", "repacked.img", "dtb", "kernel_dtb", "ramdisk_table",
++                        "vendor_ramdisk_.cpio", "vendor_ramdisk_recovery.cpio",
++                        "vendor_ramdisk_init_boot.cpio", "kinit", "kernelsu.ko"}) {
++    unlink((dir + "/" + f).c_str());
++  }
++  Progress copy_prog;
++  if (!CopyExact(image, staged, partition_size, copy_prog, 0, 1)) {
++    if (error) *error = "Could not stage vendor_boot image.";
++    return false;
++  }
++  std::string out;
++  if (!RunCapture({kMagiskboot, "unpack", "patched.img"}, &out, -1, dir.c_str())) {
++    if (error) *error = "Could not unpack patched vendor_boot image.";
++    return false;
++  }
++  const std::string init_boot_cpio = dir + "/vendor_ramdisk_init_boot.cpio";
++  const std::string plat_cpio = dir + "/vendor_ramdisk_.cpio";
++  const std::string rec_cpio = dir + "/vendor_ramdisk_recovery.cpio";
++  if (access(init_boot_cpio.c_str(), F_OK) == 0 ||
++      access(plat_cpio.c_str(), F_OK) != 0 ||
++      access(rec_cpio.c_str(), F_OK) != 0) {
++    return true;
++  }
++  std::string plat_ls;
++  if (!RunCapture({kMagiskboot, "cpio", "vendor_ramdisk_.cpio", "ls"}, &plat_ls, -1, dir.c_str()) ||
++      plat_ls.find("kernelsu.ko") == std::string::npos) {
++    return true;
++  }
++  if (!RunCapture({kMagiskboot, "cpio", "vendor_ramdisk_.cpio",
++                   "extract init kinit", "extract kernelsu.ko kernelsu.ko",
++                   "rm init", "rm kernelsu.ko"}, &out, -1, dir.c_str())) {
++    if (error) *error = "Could not relocate KernelSU files from platform ramdisk.";
++    return false;
++  }
++  std::string rec_ls;
++  if (!RunCapture({kMagiskboot, "cpio", "vendor_ramdisk_recovery.cpio", "ls"}, &rec_ls, -1, dir.c_str())) {
++    if (error) *error = "Could not list recovery ramdisk.";
++    return false;
++  }
++  if (rec_ls.find("init.real") == std::string::npos && rec_ls.find("init") != std::string::npos) {
++    if (!RunCapture({kMagiskboot, "cpio", "vendor_ramdisk_recovery.cpio", "mv init init.real"},
++                    &out, -1, dir.c_str())) {
++      if (error) *error = "Could not preserve recovery init as init.real.";
++      return false;
++    }
++  }
++  if (!RunCapture({kMagiskboot, "cpio", "vendor_ramdisk_recovery.cpio",
++                   "add 0750 init kinit", "add 0644 kernelsu.ko kernelsu.ko"},
++                  &out, -1, dir.c_str())) {
++    if (error) *error = "Could not inject KernelSU into active vendor_boot ramdisk.";
++    return false;
++  }
++  if (!RunCapture({kMagiskboot, "repack", "patched.img", "repacked.img"}, &out, -1, dir.c_str()) ||
++      FileSize(repacked) != partition_size) {
++    if (error) *error = "Repacked vendor_boot image exceeded partition bounds or failed.";
++    return false;
++  }
++  unlink(image.c_str());
++  if (rename(repacked.c_str(), image.c_str()) != 0) {
++    if (error) *error = "Could not finalize repacked vendor_boot image.";
++    return false;
++  }
++  return true;
  }
  
  std::string Stamp() {
-@@ -1150,6 +1155,7 @@ bool Patch(const Request &request, Progress &progress) {
+@@ -1150,6 +1229,7 @@ bool Patch(const Request &request, Progress &progress) {
              "A verified copy of init_boot must be saved before patching."); return false;
    }
    const std::string slot = request.slot == "b" ? "b" : "a";
@@ -37,7 +111,7 @@ index 8f19ca3..50e1db8 100644
    Release release = CachedRelease(request.provider);
    if (!release.available || release.kmi != device.kmi)
      release = LoadBundledRelease(request.provider, device.kmi);
-@@ -1187,18 +1193,21 @@ bool Patch(const Request &request, Progress &progress) {
+@@ -1187,18 +1267,21 @@ bool Patch(const Request &request, Progress &progress) {
        SetText(progress, "Archive rejected", error); return false;
      }
    }
@@ -65,7 +139,7 @@ index 8f19ca3..50e1db8 100644
    }
    std::string backup_hash;
    if (!HashFile(backup, partition_size, "", &backup_hash)) {
-@@ -1212,7 +1221,7 @@ bool Patch(const Request &request, Progress &progress) {
+@@ -1212,7 +1295,7 @@ bool Patch(const Request &request, Progress &progress) {
    std::string patch_log;
    std::vector<std::string> patch_command{
        kKsud, "boot-patch", "-b", backup, "-m", module,
@@ -74,7 +148,17 @@ index 8f19ca3..50e1db8 100644
        "-o", kWork, "--out-name", "patched.img"};
    // ksud 3.3 uses its built-in boot image patcher; older helpers need magiskboot.
    if (CaptureKsud({"boot-patch", "--help"}).find("--magiskboot") !=
-@@ -1227,9 +1236,11 @@ bool Patch(const Request &request, Progress &progress) {
+@@ -1224,12 +1307,21 @@ bool Patch(const Request &request, Progress &progress) {
+   if (!patched || FileSize(image) != partition_size) {
+     SetText(progress, "ksud patch failed", Trim(patch_log)); return false;
+   }
++  if (partition == "vendor_boot") {
++    std::string vb_error;
++    if (!FixVendorBootRecoveryRamdisk(image, partition_size, &vb_error)) {
++      SetText(progress, "vendor_boot patch failed", vb_error);
++      return false;
++    }
++  }
    std::string patched_hash;
    if (!HashFile(image, partition_size, "", &patched_hash) || patched_hash == backup_hash) {
      SetText(progress, "Patched image rejected",
@@ -88,7 +172,7 @@ index 8f19ca3..50e1db8 100644
            "Do not disconnect power. The verified backup remains on internal storage.");
    if (!CopyExact(image, block, partition_size, progress, 80, 98)) {
      SetText(progress, "Flash failed",
-@@ -1254,7 +1265,8 @@ bool Patch(const Request &request, Progress &progress) {
+@@ -1254,7 +1346,8 @@ bool Patch(const Request &request, Progress &progress) {
    receipt["patched_sha256"] = patched_hash;
    receipt["backup"] = backup;
    receipt["installed_at"] = Stamp();
@@ -98,7 +182,7 @@ index 8f19ca3..50e1db8 100644
    const std::string receipt_temp = receipt_path + ".tmp";
    {
      Json::StreamWriterBuilder builder;
-@@ -1271,16 +1283,16 @@ bool Patch(const Request &request, Progress &progress) {
+@@ -1271,16 +1364,16 @@ bool Patch(const Request &request, Progress &progress) {
    }
    progress.value.store(100);
    SetText(progress, "Root installed", i18n::Format(
@@ -119,7 +203,7 @@ index 8f19ca3..50e1db8 100644
    std::string latest;
    while (dirent *entry = readdir(directory)) {
      const std::string name = entry->d_name;
-@@ -1294,15 +1306,16 @@ std::string LatestBackup(const std::string &slot) {
+@@ -1294,15 +1387,16 @@ std::string LatestBackup(const std::string &slot) {
  
  bool Rollback(const Request &request, Progress &progress) {
    const std::string slot = request.slot == "b" ? "b" : "a";
@@ -140,7 +224,7 @@ index 8f19ca3..50e1db8 100644
            backup);
    if (!CopyExact(backup, block, size, progress, 5, 95)) {
      SetText(progress, "Restore failed", "The partition write did not complete."); return false;
-@@ -1313,9 +1326,9 @@ bool Rollback(const Request &request, Progress &progress) {
+@@ -1313,9 +1407,9 @@ bool Rollback(const Request &request, Progress &progress) {
      SetText(progress, "Restore verification failed", "Partition readback differs from the backup.");
      return false;
    }
@@ -152,7 +236,7 @@ index 8f19ca3..50e1db8 100644
    return true;
  }
  
-@@ -1499,17 +1512,16 @@ Status Probe() {
+@@ -1499,17 +1593,16 @@ Status Probe() {
        std::find(supported.begin(), supported.end(), status.kmi) != supported.end();
    std::string suffix = CaptureKsud({"boot-info", "slot-suffix"});
    status.slot = suffix.find('b') != std::string::npos ? "b" : "a";
@@ -173,7 +257,7 @@ index 8f19ca3..50e1db8 100644
    else if (!status.storage_ready)
      status.error = "Unlock internal storage so AERA can make a rollback backup.";
    return status;
-@@ -1524,7 +1536,9 @@ Status ProbeSlot(const std::string &slot) {
+@@ -1524,7 +1617,9 @@ Status ProbeSlot(const std::string &slot) {
      return device;
    }
    device.slot = slot;
@@ -184,7 +268,7 @@ index 8f19ca3..50e1db8 100644
    const std::string boot = "/dev/block/by-name/boot_" + slot;
    const std::string work = std::string(kWork) + "/target-" + slot;
    const auto supported = Lines(CaptureKsud({"boot-info", "supported-kmis"}));
-@@ -1571,7 +1585,7 @@ Status ProbeSlot(const std::string &slot) {
+@@ -1571,7 +1666,7 @@ Status ProbeSlot(const std::string &slot) {
    device.kmi_supported = !device.kmi.empty() &&
        std::find(supported.begin(), supported.end(), device.kmi) != supported.end();
    device.error = !device.kmi_supported ? "The target kernel KMI could not be verified or is unsupported." :
@@ -193,7 +277,7 @@ index 8f19ca3..50e1db8 100644
        !device.storage_ready ? "Unlock internal storage for the rollback backup." : "";
    return device;
  }
-@@ -1579,14 +1593,16 @@ Status ProbeSlot(const std::string &slot) {
+@@ -1579,14 +1674,16 @@ Status ProbeSlot(const std::string &slot) {
  PatchInfo InspectSlot(const std::string &requested_slot) {
    PatchInfo info;
    const std::string slot = requested_slot == "b" ? "b" : "a";
@@ -214,7 +298,7 @@ index 8f19ca3..50e1db8 100644
    Json::Value receipt;
    if (ReadJson(receipt_path, receipt) && receipt.isObject() &&
        receipt["schema"].asUInt() == 1 && receipt["slot"].asString() == slot) {
-@@ -1608,29 +1624,38 @@ PatchInfo InspectSlot(const std::string &requested_slot) {
+@@ -1608,29 +1705,42 @@ PatchInfo InspectSlot(const std::string &requested_slot) {
    const std::string directory = std::string(kWork) + "/inspect-" + slot;
    if (!EnsureDirectory(kWork) || !EnsureDirectory(directory)) {
      info.detail =
@@ -228,7 +312,9 @@ index 8f19ca3..50e1db8 100644
    const std::string module = directory + "/kernelsu.ko";
 -  unlink(image.c_str()); unlink(cpio.c_str()); unlink(module.c_str());
 +  unlink(image.c_str());
-+  for (const char *old_cpio : {"ramdisk.cpio", "vendor_ramdisk_.cpio", "vendor_ramdisk.cpio"})
++  for (const char *old_cpio : {"ramdisk.cpio", "vendor_ramdisk_init_boot.cpio",
++                               "vendor_ramdisk_recovery.cpio", "vendor_ramdisk_.cpio",
++                               "vendor_ramdisk.cpio"})
 +    unlink((directory + "/" + old_cpio).c_str());
 +  unlink(module.c_str());
    Progress copy;
@@ -247,7 +333,9 @@ index 8f19ca3..50e1db8 100644
      return info;
    }
 +  std::string cpio_name = "ramdisk.cpio";
-+  for (const char *candidate : {"ramdisk.cpio", "vendor_ramdisk_.cpio", "vendor_ramdisk.cpio"}) {
++  for (const char *candidate : {"ramdisk.cpio", "vendor_ramdisk_init_boot.cpio",
++                                 "vendor_ramdisk_recovery.cpio", "vendor_ramdisk_.cpio",
++                                 "vendor_ramdisk.cpio"}) {
 +    if (access((directory + "/" + candidate).c_str(), F_OK) == 0) {
 +      cpio_name = candidate;
 +      break;
@@ -262,7 +350,7 @@ index 8f19ca3..50e1db8 100644
      return info;
    }
    info.inspected = true;
-@@ -1642,7 +1667,7 @@ PatchInfo InspectSlot(const std::string &requested_slot) {
+@@ -1642,7 +1752,7 @@ PatchInfo InspectSlot(const std::string &requested_slot) {
    info.provider = "KernelSU-compatible";
    info.detail = "Patched LKM detected • provider/version not recorded by AERA";
    std::string extract;

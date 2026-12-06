@@ -153,7 +153,7 @@ fi
 setprop net.dns1 8.8.8.8
 setprop net.dns2 1.1.1.1
 if [ ! -s /etc/resolv.conf ]; then
-    printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\nnameserver 9.9.9.9\n' > /etc/resolv.conf
+    printf 'options timeout:2 attempts:2\nnameserver 8.8.8.8\nnameserver 1.1.1.1\nnameserver 9.9.9.9\n' > /etc/resolv.conf
 fi
 
 # Provide compatibility device nodes for aera-browser-jail (minijail) on MediaTek
@@ -230,16 +230,25 @@ for m in nvmem-mt635x-efuse.ko mtk-mbox.ko mtk_rpmsg_mbox.ko mtk_tinysys_ipi.ko 
 done
 chmod 0666 /dev/snd/* 2>/dev/null
 
-# Load MediaTek CPU DVFS / cpufreq modules so big/little cores scale to max clocks
+# Load MediaTek CPU DVFS, DRAM devfreq, Mali GPU, and thermal sensor modules
 for m in mediatek_static_power.ko Upower.ko mtk_cpuhp.ko mtk_ppm_v3.ko \
-         mcupm.ko CPU_DVFS.ko cpufreq_sugov_ext.ko cpumaxfreq.ko; do
+         mcupm.ko CPU_DVFS.ko cpumaxfreq.ko \
+         mtk_gpu_hal.ko mtk_gpufreq_wrapper_legacy.ko mtk_gpufreq_mt6833.ko \
+         sspm.ko mtk_qos.ko mtk_gpu_qos.ko ged.ko \
+         mali_mgm_mt6833_r49.ko mali_prot_alloc_mt6833_r49.ko mali_kbase_mt6833_r49.ko \
+         leds-mtk.ko imgsensor_isp6s.ko thermal_monitor.ko; do
     insmod "/vendor_dlkm/lib/modules/$m" 2>/dev/null || insmod "$moddir/$m" 2>/dev/null
 done
 for p in /sys/devices/system/cpu/cpufreq/policy*; do
     if [ -d "$p" ]; then
-        echo sugov_ext > "$p/scaling_governor" 2>/dev/null || echo schedutil > "$p/scaling_governor" 2>/dev/null
+        echo schedutil > "$p/scaling_governor" 2>/dev/null
+        echo 500 > "$p/schedutil/rate_limit_us" 2>/dev/null
         cat "$p/cpuinfo_max_freq" > "$p/scaling_max_freq" 2>/dev/null
     fi
 done
+if [ -w /sys/class/devfreq/mtk-dvfsrc-devfreq/userspace/set_freq ]; then
+    max_ddr=$(tr ' ' '\n' < /sys/class/devfreq/mtk-dvfsrc-devfreq/available_frequencies 2>/dev/null | sort -n | tail -n 1)
+    [ -n "$max_ddr" ] && echo "$max_ddr" > /sys/class/devfreq/mtk-dvfsrc-devfreq/userspace/set_freq 2>/dev/null
+fi
 
 exit 0

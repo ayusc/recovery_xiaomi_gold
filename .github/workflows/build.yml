@@ -367,8 +367,23 @@ jobs:
           chmod 0755 "$ota_work/META-INF/com/google/android/update-binary"
           (cd "$ota_work" && zip -r9 "$RELEASE_DIR/$ota_name" META-INF vendor_boot.img >/dev/null)
 
-          build_time=$(grep -m1 '^ro.build.date.utc=' "$PRODUCT_OUT/vendor_ramdisk/prop.default" 2>/dev/null | cut -d= -f2 || true)
-          if [ -z "$build_time" ]; then
+          build_time=""
+          for prop_file in \
+            "$PRODUCT_OUT/recovery/root/prop.default" \
+            "$PRODUCT_OUT/recovery/root/default.prop" \
+            "$PRODUCT_OUT/vendor_ramdisk_recovery/prop.default" \
+            "$PRODUCT_OUT/vendor_ramdisk/prop.default"; do
+            [ -f "$prop_file" ] || continue
+            val=$(grep -m1 '^ro\.build\.date\.utc_aera=' "$prop_file" 2>/dev/null | cut -d= -f2 || true)
+            if [ -z "$val" ] || [ "$val" = "0" ]; then
+              val=$(grep -m1 '^ro\.build\.date\.utc=' "$prop_file" 2>/dev/null | cut -d= -f2 || true)
+            fi
+            if [ -n "$val" ] && [ "$val" != "0" ]; then
+              build_time="$val"
+              break
+            fi
+          done
+          if [ -z "$build_time" ] || [ "$build_time" = "0" ]; then
             build_time=$(date -u +%s)
           fi
           ota_size=$(stat -c%s "$RELEASE_DIR/$ota_name")

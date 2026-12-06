@@ -1,0 +1,89 @@
+From 3576471e48429d7f838c85f2538f379bd50bb980 Mon Sep 17 00:00:00 2001
+From: Ayus Chatterjee <ayuschatterjee2003@gmail.com>
+Date: Sun, 6 Dec 2026 13:20:30 +0530
+Subject: [PATCH] aeraui: add mtk CPU temp sensor and little core boost
+
+---
+ aeraui/core/runner.cpp                 | 16 ++++++++++++++++
+ aeraui/platform/temperature_reader.hpp |  3 ++-
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/aeraui/core/runner.cpp b/aeraui/core/runner.cpp
+index fbfc780..2c7413f 100644
+--- a/aeraui/core/runner.cpp
++++ b/aeraui/core/runner.cpp
+@@ -39,6 +39,10 @@ namespace aeraui {
+ namespace {
+ 
+ constexpr char kLogTag[] = "AERA UI";
++constexpr char kLittleMinFrequency[] =
++    "/sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq";
++constexpr char kLittleMaxFrequency[] =
++    "/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq";
+ constexpr char kPrimeMinFrequency[] =
+     "/sys/devices/system/cpu/cpufreq/policy6/scaling_min_freq";
+ constexpr char kPrimeMaxFrequency[] =
+@@ -114,6 +118,8 @@ class InteractionBoost final {
+         // bring-up. Reassert at a low rate while the boot/interaction window
+         // is active; never write sysfs once per rendered frame.
+         if (!active_ || now >= next_reassert_ms_) {
++            if (little_controls_valid_)
++                WriteControl(kLittleMinFrequency, boost_little_min_);
+             if (cpu_controls_valid_)
+                 WriteControl(kPrimeMinFrequency, boost_cpu_min_);
+             if (gpu_controls_valid_)
+@@ -129,6 +135,11 @@ class InteractionBoost final {
+ 
+   private:
+     void DiscoverControls() {
++        if (!little_controls_valid_) {
++            little_controls_valid_ =
++                ReadControl(kLittleMinFrequency, &original_little_min_) &&
++                ReadControl(kLittleMaxFrequency, &boost_little_min_);
++        }
+         if (!cpu_controls_valid_) {
+             cpu_controls_valid_ =
+                 ReadControl(kPrimeMinFrequency, &original_cpu_min_) &&
+@@ -158,6 +169,8 @@ class InteractionBoost final {
+             WriteControl(kGpuMinPowerLevel, original_gpu_level_);
+         if (cpu_controls_valid_)
+             WriteControl(kPrimeMinFrequency, original_cpu_min_);
++        if (little_controls_valid_)
++            WriteControl(kLittleMinFrequency, original_little_min_);
+         if (affinity_valid_)
+             sched_setaffinity(0, sizeof(original_affinity_),
+                               &original_affinity_);
+@@ -167,6 +180,8 @@ class InteractionBoost final {
+ 
+     cpu_set_t original_affinity_{};
+     cpu_set_t prime_affinity_{};
++    std::string original_little_min_;
++    std::string boost_little_min_;
+     std::string original_cpu_min_;
+     std::string boost_cpu_min_;
+     std::string original_gpu_level_;
+@@ -175,6 +190,7 @@ class InteractionBoost final {
+     uint64_t next_reassert_ms_ = 0;
+     bool affinity_valid_ = false;
+     bool prime_affinity_valid_ = false;
++    bool little_controls_valid_ = false;
+     bool cpu_controls_valid_ = false;
+     bool gpu_controls_valid_ = false;
+     bool active_ = false;
+diff --git a/aeraui/platform/temperature_reader.hpp b/aeraui/platform/temperature_reader.hpp
+index 752295b..cc4bc97 100644
+--- a/aeraui/platform/temperature_reader.hpp
++++ b/aeraui/platform/temperature_reader.hpp
+@@ -23,7 +23,8 @@ class TemperatureReader {
+     if (name.compare(0, 12, "cpu-hw-trip-") == 0) return false;
+     return name.compare(0, 4, "cpu-") == 0 || name.compare(0, 7, "cpullc-") == 0 ||
+         name.compare(0, 4, "qmx-") == 0 || name == "cpu" || name == "cpu_thermal" ||
+-        name == "soc_thermal" || name == "soc-thermal" || name == "soc-therm";
++        name == "soc_thermal" || name == "soc-thermal" || name == "soc-therm" ||
++        name == "mtktscpu";
+   }
+ 
+   Temperatures Read() {
+-- 
+2.43.0
+

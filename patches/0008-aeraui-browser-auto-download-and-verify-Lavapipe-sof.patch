@@ -1,6 +1,6 @@
-From 373faa77cc06e7c92a025d522caa1b0a68b3fb7e Mon Sep 17 00:00:00 2001
-From: ayusc <ayuschatterjee2003@gmail.com>
-Date: Wed, 2 Dec 2026 22:28:48 +0530
+From 2c51d192fa12bcfc22b48ff5cfbc87206ba4c9f9 Mon Sep 17 00:00:00 2001
+From: Ayus Chatterjee <ayuschatterjee2003@gmail.com>
+Date: Sun, 6 Dec 2026 13:20:30 +0530
 Subject: [PATCH] aeraui: browser: auto-download and verify Lavapipe software
  Vulkan runtime
 
@@ -10,7 +10,7 @@ Subject: [PATCH] aeraui: browser: auto-download and verify Lavapipe software
  2 files changed, 230 insertions(+), 4 deletions(-)
 
 diff --git a/aeraui/features/browser/jail_main.cpp b/aeraui/features/browser/jail_main.cpp
-index e4941fd..392282c 100644
+index e4941fd..895e8cc 100644
 --- a/aeraui/features/browser/jail_main.cpp
 +++ b/aeraui/features/browser/jail_main.cpp
 @@ -375,6 +375,37 @@ int main(int argc, char **argv) {
@@ -89,8 +89,8 @@ index e4941fd..392282c 100644
      // Keep WebKit's independently updated video and page layers ordered on
      // Turnip, and finish SHM readback before publishing the composed frame.
 -    const_cast<char *>("ZINK_DEBUG=sync,flushsync"),
-+    // On CPU Lavapipe, avoid sync/flushsync pipeline stalls and enable 4 threads.
-+    const_cast<char *>(browser_sw_dir ? "LP_NUM_THREADS=4" : "ZINK_DEBUG=sync,flushsync"),
++    // On CPU Lavapipe, avoid sync/flushsync pipeline stalls and enable 6 threads.
++    const_cast<char *>(browser_sw_dir ? "LP_NUM_THREADS=6" : "ZINK_DEBUG=sync,flushsync"),
      const_cast<char *>("MESA_SHADER_CACHE_DISABLE=true"),
      // Keep multimedia discovery completely inside the extracted runtime. The
      // registry belongs in the private writable tmpfs; the runtime itself and

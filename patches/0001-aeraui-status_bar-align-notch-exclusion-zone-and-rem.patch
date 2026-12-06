@@ -1,14 +1,14 @@
-From 683f0d24fb0d874c07bf894edef021955e959a9d Mon Sep 17 00:00:00 2001
-From: ayusc <ayuschatterjee2003@gmail.com>
-Date: Wed, 2 Dec 2026 19:39:05 +0530
+From 7de140a7b7db9abcda3ded862e2087d4be5b3611 Mon Sep 17 00:00:00 2001
+From: Ayus Chatterjee <ayuschatterjee2003@gmail.com>
+Date: Sun, 6 Dec 2026 13:20:29 +0530
 Subject: [PATCH] aeraui: status_bar: align notch exclusion zone
 
 ---
- aeraui/core/status_bar.cpp | 41 ++++++++++++++++++++++++--------------
- 1 file changed, 26 insertions(+), 15 deletions(-)
+ aeraui/core/status_bar.cpp | 48 ++++++++++++++++++++++++++------------
+ 1 file changed, 33 insertions(+), 15 deletions(-)
 
 diff --git a/aeraui/core/status_bar.cpp b/aeraui/core/status_bar.cpp
-index 3311d30..55330ec 100644
+index 3311d30..8b7dda5 100644
 --- a/aeraui/core/status_bar.cpp
 +++ b/aeraui/core/status_bar.cpp
 @@ -642,7 +642,7 @@ void StatusGesture(lv_event_t *event) {
@@ -20,7 +20,7 @@ index 3311d30..55330ec 100644
      BuildShade(state);
      state->dragging = true;
      state->drag_start_x = point.x;
-@@ -1051,6 +1051,11 @@ void Refresh(StatusState *state, bool refresh_battery) {
+@@ -1051,6 +1051,18 @@ void Refresh(StatusState *state, bool refresh_battery) {
    if (recording_active) activity_anchor = state->recording;
    lv_obj_update_layout(state->bar);
  
@@ -28,11 +28,18 @@ index 3311d30..55330ec 100644
 +  const int notch_center = screen_width > 0 ? screen_width / 2 : 540;
 +  const int notch_left = notch_center - 70;
 +  const int notch_right = notch_center + 70;
++  const int est_left_start = lv_obj_get_x(activity_anchor) + lv_obj_get_width(activity_anchor) +
++      26 + (show_speed ? kWifiSpeedReserved : 0);
++  const int est_left_space = std::max(0, (notch_left - 10) - est_left_start);
++  const int sysinfo_right_reserve = (temperature_width > 0 && temperature_width > est_left_space)
++      ? std::min(temperature_width + kSystemIndicatorGap,
++                 std::max(0, wifi_right - (notch_right + 10) - widgets::kWifiIndicatorWidth - 12))
++      : 0;
 +
    if (connection.connected) {
      const std::string text = display.show_name ?
          (connection.ssid.empty() ? std::string("Connected") : connection.ssid) : "";
-@@ -1060,12 +1065,10 @@ void Refresh(StatusState *state, bool refresh_battery) {
+@@ -1060,12 +1072,10 @@ void Refresh(StatusState *state, bool refresh_battery) {
      lv_obj_set_height(state->wifi,
          lv_font_get_line_height(lv_obj_get_style_text_font(state->wifi, LV_PART_MAIN)));
      lv_obj_update_layout(state->bar);
@@ -40,7 +47,7 @@ index 3311d30..55330ec 100644
 -        lv_obj_get_width(activity_anchor) - 26 - (show_speed ? kWifiSpeedReserved : 0) - temperature_reserved;
 -    const int name_width = display.show_name ? std::clamp(lv_obj_get_width(state->wifi), 0,
 -        std::max(0, std::min(available, 660 - (show_speed ? kWifiSpeedReserved : 0)) - widgets::kWifiIndicatorWidth - 12)) : 0;
-+    const int available = std::max(0, wifi_right - notch_right - widgets::kWifiIndicatorWidth - 12);
++    const int available = std::max(0, wifi_right - notch_right - widgets::kWifiIndicatorWidth - 12 - sysinfo_right_reserve);
 +    const int name_width = display.show_name ? std::clamp(lv_obj_get_width(state->wifi), 0, available) : 0;
      lv_obj_set_width(state->wifi, name_width);
 -    const int icon_x = wifi_right - widgets::kWifiIndicatorWidth - (name_width > 0 ? name_width + 12 : 0);
@@ -48,7 +55,7 @@ index 3311d30..55330ec 100644
      lv_obj_align(state->wifi_icon.root, LV_ALIGN_LEFT_MID, icon_x, 0);
      widgets::UpdateWifiIndicator(state->wifi_icon, connection.signal_dbm);
      lv_obj_remove_flag(state->wifi_icon.root, LV_OBJ_FLAG_HIDDEN);
-@@ -1080,19 +1083,26 @@ void Refresh(StatusState *state, bool refresh_battery) {
+@@ -1080,19 +1090,26 @@ void Refresh(StatusState *state, bool refresh_battery) {
    if (show_speed) {
      lv_obj_update_layout(state->bar);
      const int left = lv_obj_get_x(activity_anchor) + lv_obj_get_width(activity_anchor) + 26;
@@ -82,7 +89,7 @@ index 3311d30..55330ec 100644
    // Keep all selected values readable when a narrow bar cannot fit their preferred size.
    for (const auto *font : {TemperatureFont(20), UiFont(&lv_font_montserrat_16)}) {
      if (temperature_width <= temperature_right - temperature_left) break;
-@@ -1110,7 +1120,8 @@ void Refresh(StatusState *state, bool refresh_battery) {
+@@ -1110,7 +1127,8 @@ void Refresh(StatusState *state, bool refresh_battery) {
    if (temperature_width > 0 && temperature_right - temperature_left >= temperature_width) {
      const int spacing = std::min(temperature_right - temperature_left - temperature_width,
          std::clamp(temperature_display.position, 0, 100) * 2);
@@ -92,7 +99,7 @@ index 3311d30..55330ec 100644
      lv_obj_align(state->temperature, LV_ALIGN_LEFT_MID, x, 0);
      lv_obj_remove_flag(state->temperature, LV_OBJ_FLAG_HIDDEN);
    } else {
-@@ -1159,7 +1170,7 @@ void ConfigureStatusBar(int32_t height, int32_t left_indent,
+@@ -1159,7 +1177,7 @@ void ConfigureStatusBar(int32_t height, int32_t left_indent,
                          int32_t right_indent) {
    // Keep malformed device configuration from making the status bar consume
    // the whole display or disappear completely.
