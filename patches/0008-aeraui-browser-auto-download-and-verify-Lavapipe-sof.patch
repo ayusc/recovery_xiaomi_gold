@@ -1,13 +1,12 @@
-From 2c51d192fa12bcfc22b48ff5cfbc87206ba4c9f9 Mon Sep 17 00:00:00 2001
+From 00b2eb7c8a5f09201c7749a87fbf64dbc1e7e561 Mon Sep 17 00:00:00 2001
 From: Ayus Chatterjee <ayuschatterjee2003@gmail.com>
-Date: Sun, 6 Dec 2026 13:20:30 +0530
-Subject: [PATCH] aeraui: browser: auto-download and verify Lavapipe software
- Vulkan runtime
+Date: Sun, 6 Dec 2026 13:39:28 +0530
+Subject: [PATCH] tmp 0008
 
 ---
  aeraui/features/browser/jail_main.cpp |  54 +++++++-
- aeraui/features/browser/runtime.cpp   | 180 +++++++++++++++++++++++++-
- 2 files changed, 230 insertions(+), 4 deletions(-)
+ aeraui/features/browser/runtime.cpp   | 187 +++++++++++++++++++++++++-
+ 2 files changed, 237 insertions(+), 4 deletions(-)
 
 diff --git a/aeraui/features/browser/jail_main.cpp b/aeraui/features/browser/jail_main.cpp
 index e4941fd..895e8cc 100644
@@ -104,7 +103,7 @@ index e4941fd..895e8cc 100644
    char *const retroarch_environment[] = {
      const_cast<char *>("PATH=/usr/bin"), const_cast<char *>("HOME=/tmp"),
 diff --git a/aeraui/features/browser/runtime.cpp b/aeraui/features/browser/runtime.cpp
-index 7d80bd8..04e5455 100644
+index 7d80bd8..3feba55 100644
 --- a/aeraui/features/browser/runtime.cpp
 +++ b/aeraui/features/browser/runtime.cpp
 @@ -1,7 +1,7 @@
@@ -124,20 +123,26 @@ index 7d80bd8..04e5455 100644
  #include <unistd.h>
  #include <vector>
  extern "C" {
-@@ -27,6 +28,12 @@ extern "C" {
+@@ -27,6 +28,18 @@ extern "C" {
  namespace aeraui::web {
  namespace {
  constexpr unsigned long kTmpfs = 0x01021994, kRamfs = 0x858458f6;
 +constexpr char kBrowserSwDir[] = "/data/aera-recovery/browser-sw";
 +constexpr char kBrowserSwUrl[] =
-+    "https://github.com/ayusc/recovery_xiaomi_gold/releases/download/browser-sw-v2/browser-sw-arm64.tar.gz";
++    "https://raw.githubusercontent.com/ayusc/recovery_xiaomi_gold/browser-sw/browser-sw-arm64.tar.gz";
 +constexpr uint64_t kBrowserSwBytes = 79582504ULL;
 +constexpr char kBrowserSwSha256[] =
 +    "80c93d4f72fb3cbd35410e0bf4ada28de03bdde1343a8b25f546337148c4c3d4";
++constexpr uint64_t kBrowserLvpBytes = 13517776ULL;
++constexpr char kBrowserLvpSha256[] =
++    "0c2061c8b59a1916d9441e5d774daa42c5be7270331398bf67adfed9445bc45b";
++constexpr uint64_t kBrowserLlvmBytes = 177718928ULL;
++constexpr char kBrowserLlvmSha256[] =
++    "866d77c3fd350dba0b575e4782ee11ec68caad62ec21c0c8cfe7514033adfdc4";
  struct RuntimeSpec {
    uint64_t compressed_bytes = 0;
    uint64_t expanded_bytes = 0;
-@@ -355,10 +362,181 @@ void PreparePluginRuntime(Preparation &state, const char *id,
+@@ -355,10 +368,182 @@ void PreparePluginRuntime(Preparation &state, const char *id,
    state.error.clear();
  }
  
@@ -178,8 +183,9 @@ index 7d80bd8..04e5455 100644
 +  if (marker.value < 0) return false;
 +  char buf[128]{};
 +  const ssize_t n = read(marker.value, buf, sizeof(buf) - 1);
-+  if (n < 64) return false;
-+  return strncmp(buf, kBrowserSwSha256, 64) == 0;
++  if (n < 64 || strncmp(buf, kBrowserSwSha256, 64) != 0) return false;
++  return VerifyFileSha256(dir + "/libvulkan_lvp.so", kBrowserLvpBytes, kBrowserLvpSha256) &&
++         VerifyFileSha256(dir + "/libLLVM.so.23.1", kBrowserLlvmBytes, kBrowserLlvmSha256);
 +}
 +
 +bool ExtractTarGz(const std::string &archive, const std::string &dest) {
