@@ -88,6 +88,10 @@ PRODUCT_PACKAGES += \
     create_pl_dev \
     create_pl_dev.recovery
 
+# Audio bridge
+PRODUCT_PACKAGES += \
+    aera-audio-bridge
+
 # Copy fstab
 PRODUCT_COPY_FILES += \
     $(DEVICE_PATH)/fstab.mt6833:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/first_stage_ramdisk/fstab.mt6833

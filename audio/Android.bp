@@ -1,0 +1,9 @@
+cc_binary {
+    name: "aera-audio-bridge",
+    recovery: true,
+    srcs: ["alsa_bridge.c"],
+    static_executable: true,
+    stl: "none",
+    c_std: "gnu11",
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+}
