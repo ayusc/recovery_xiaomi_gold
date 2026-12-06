@@ -1,0 +1,115 @@
+diff --git a/aeraui/core/status_bar.cpp b/aeraui/core/status_bar.cpp
+index 8b7dda5..dea9c47 100644
+--- a/aeraui/core/status_bar.cpp
++++ b/aeraui/core/status_bar.cpp
+@@ -527,8 +527,8 @@ void BuildShade(StatusState *state) {
+   state->brightness_slider = lv_slider_create(state->sheet);
+   lv_obj_set_pos(state->brightness_slider, offset + 2, slider_y);
+   lv_obj_set_size(state->brightness_slider, content_width - 4, 22);
+-  lv_slider_set_range(state->brightness_slider, 10, 100);
+-  const int brightness = std::max(10, RecoveryBrightness());
++  lv_slider_set_range(state->brightness_slider, 1, 100);
++  const int brightness = std::max(1, RecoveryBrightness());
+   state->applied_brightness = brightness;
+   lv_slider_set_value(state->brightness_slider, brightness, LV_ANIM_OFF);
+   RangeSlider(state->brightness_slider);
+@@ -851,7 +851,7 @@ void RefreshShade(StatusState *state) {
+   }
+ 
+   if (state->brightness_value != nullptr && !state->dragging) {
+-    const int brightness = std::max(10, RecoveryBrightness());
++    const int brightness = std::max(1, RecoveryBrightness());
+     char text[16];
+     snprintf(text, sizeof(text), "%d%%", brightness);
+     i18n::BindLabel(state->brightness_value, text);
+diff --git a/aeraui/platform/aera_backend.cpp b/aeraui/platform/aera_backend.cpp
+index 13235b8..1a2781a 100644
+--- a/aeraui/platform/aera_backend.cpp
++++ b/aeraui/platform/aera_backend.cpp
+@@ -2288,16 +2288,29 @@ void RecoverySetScreenTimeout(int seconds) {
+   if (RecoveryScreenTimeoutSupported())
+     DataManager::SetValue("tw_screen_timeout_secs", seconds == 0 ? 0 : std::clamp(seconds, 30, 300));
+ }
++namespace {
++int BrightnessPercentToRaw(int percent, int maximum) {
++  if (maximum <= 0) return 0;
++  percent = std::clamp(percent, 1, 100);
++  if (maximum <= 255) return std::max(1, maximum * percent / 100);
++  const int min_raw = std::max(1, std::min(8, maximum / 500));
++  const long long step = percent - 1;
++  const long long raw =
++      min_raw + ((static_cast<long long>(maximum - min_raw) * step * step) / (99LL * 99LL));
++  return std::clamp(static_cast<int>(raw), min_raw, maximum);
++}
++}  // namespace
++
+ int RecoveryBrightness() {
+   LoadAeraPreferencesIfAvailable();
+   return DataManager::GetIntValue("tw_brightness_pct");
+ }
+ void RecoverySetBrightness(int percent) {
+-  percent = std::max(10, std::min(100, percent));
++  percent = std::clamp(percent, 1, 100);
+   const int maximum = DataManager::GetIntValue("tw_brightness_max");
+   if (maximum <= 0) return;
+   DataManager::SetValue("tw_brightness_pct", percent);
+-  DataManager::SetValue("tw_brightness", maximum * percent / 100);
++  DataManager::SetValue("tw_brightness", BrightnessPercentToRaw(percent, maximum));
+   TWFunc::Set_Brightness(DataManager::GetStrValue("tw_brightness"));
+ }
+ 
+@@ -3005,7 +3018,7 @@ EarlyUiPreferences DefaultEarlyUiPreferences() {
+ #ifdef TW_DEFAULT_BRIGHTNESS
+   const int maximum = DataManager::GetIntValue("tw_brightness_max");
+   if (maximum > 0)
+-    preferences.brightness = std::clamp(TW_DEFAULT_BRIGHTNESS * 100 / maximum, 10, 100);
++    preferences.brightness = std::clamp(TW_DEFAULT_BRIGHTNESS * 100 / maximum, 1, 100);
+ #endif
+   preferences.accent = "16c8ff";
+   preferences.theme = "graphite";
+@@ -3057,7 +3070,7 @@ EarlyUiPreferences CaptureCurrentEarlyUiPreferences() {
+   preferences.brightness = DataManager::GetIntValue("tw_brightness_pct");
+   const int timeout = DataManager::GetIntValue("tw_screen_timeout_secs");
+   preferences.screen_timeout = ValidScreenTimeout(timeout) ? timeout : 60;
+-  if (preferences.brightness < 10 || preferences.brightness > 100) preferences.brightness = 100;
++  if (preferences.brightness < 1 || preferences.brightness > 100) preferences.brightness = 100;
+   preferences.accent = DataManager::GetStrValue("aera_theme_accent");
+   if (!ValidAccent(preferences.accent)) preferences.accent = "16c8ff";
+   preferences.theme = DataManager::GetStrValue("aera_theme_mode");
+@@ -3270,7 +3283,7 @@ bool SetEarlyUiValue(EarlyUiPreferences* preferences, const std::string& key,
+     if (!ParseInteger(value, 0, 300, &parsed) || !ValidScreenTimeout(parsed)) return false;
+     preferences->screen_timeout = parsed;
+   } else if (key == "brightness") {
+-    if (!ParseInteger(value, 10, 100, &parsed)) return false;
++    if (!ParseInteger(value, 1, 100, &parsed)) return false;
+     preferences->brightness = parsed;
+   } else if (key == "accent") {
+     if (!ValidAccent(value)) return false;
+@@ -3473,10 +3486,10 @@ void ApplyEarlyUiPreferences(const EarlyUiPreferences& preferences) {
+ 
+ void ApplyEarlyUiSideEffects() {
+   DataManager::update_tz_environment_variables();
+-  const int percent = std::clamp(DataManager::GetIntValue("tw_brightness_pct"), 10, 100);
++  const int percent = std::clamp(DataManager::GetIntValue("tw_brightness_pct"), 1, 100);
+   const int maximum = DataManager::GetIntValue("tw_brightness_max");
+   if (maximum > 0) {
+-    DataManager::SetValue("tw_brightness", maximum * percent / 100);
++    DataManager::SetValue("tw_brightness", BrightnessPercentToRaw(percent, maximum));
+     TWFunc::Set_Brightness(DataManager::GetStrValue("tw_brightness"));
+   }
+ }
+diff --git a/aeraui/scenes/tool_scene.cpp b/aeraui/scenes/tool_scene.cpp
+index fb0cf60..73e798c 100644
+--- a/aeraui/scenes/tool_scene.cpp
++++ b/aeraui/scenes/tool_scene.cpp
+@@ -2883,8 +2883,8 @@ void BuildPreferences(Tools *state) {
+   auto *slider = lv_slider_create(brightness_track);
+   lv_obj_set_size(slider, LV_PCT(96), 24);
+   lv_obj_center(slider);
+-  lv_slider_set_range(slider, 10, 100);
+-  lv_slider_set_value(slider, std::max(10, RecoveryBrightness()), LV_ANIM_OFF);
++  lv_slider_set_range(slider, 1, 100);
++  lv_slider_set_value(slider, std::max(1, RecoveryBrightness()), LV_ANIM_OFF);
+   RangeSlider(slider);
+   lv_obj_add_event_cb(slider, [](lv_event_t *event) {
+     const auto code = lv_event_get_code(event);

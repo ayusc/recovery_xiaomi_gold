@@ -40,6 +40,7 @@ PRODUCT_PROPERTY_OVERRIDES += \
 # A/B
 AB_OTA_UPDATER := true
 ENABLE_VIRTUAL_AB := true
+$(call inherit-product, $(SRC_TARGET_DIR)/product/virtual_ab_ota/compression.mk)
 AB_OTA_PARTITIONS += \
     apusys \
     audio_dsp \
