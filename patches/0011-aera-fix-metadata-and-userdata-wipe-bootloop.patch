@@ -1,5 +1,5 @@
 diff --git a/aeraui/platform/aera_backend.cpp b/aeraui/platform/aera_backend.cpp
-index 97f6f14..13235b8 100644
+index 97f6f14..e67264c 100644
 --- a/aeraui/platform/aera_backend.cpp
 +++ b/aeraui/platform/aera_backend.cpp
 @@ -2118,15 +2118,49 @@ static int RecoveryRunJobImpl(const JobRequest &request) {
@@ -21,8 +21,8 @@ index 97f6f14..13235b8 100644
 +    };
 +    TWPartition *dat = PartitionManager.Find_Partition_By_Path("/data");
 +    const bool data_uses_metadata_key =
-+        dat != nullptr && !dat->Key_Directory.empty() &&
-+        TWFunc::Get_Root_Path(dat->Key_Directory) == "/metadata";
++        dat != nullptr && !dat->Get_Key_Directory().empty() &&
++        TWFunc::Get_Root_Path(dat->Get_Key_Directory()) == "/metadata";
 +    const bool wipe_metadata = has_partition("/metadata");
 +    const bool wipe_data = has_partition("/data");
 +
@@ -162,3 +162,15 @@ index 8f4feef..e967d3d 100644
  	LOGINFO("mkfs_f2fs command: %s\n", f2fs_command.c_str());
  
  	// try to unbind /sdcard if it is still bind-mounted
+diff --git a/partitions.hpp b/partitions.hpp
+index 1efdb45..0a3882e 100644
+--- a/partitions.hpp
++++ b/partitions.hpp
+@@ -186,6 +186,7 @@ public:
+ 	bool Is_SlotSelect();                                                     // Return whether the partition is a slot partition or not
+ 	bool Get_Super_Status();						  // Returns true if partition is a super volume mounted partitions
+ 	string Get_Mount_Point();						  // Return Mount_Point or directory the current partition is mounted on
++	const string& Get_Key_Directory() const { return Key_Directory; }         // Metadata key directory path for FBE metadata-encrypted partitions
+ 	void Set_Can_Be_Backed_Up(bool val);					  // Update whether the partition can be backed up or not
+ 	void Set_Can_Be_Wiped(bool val);					  // Update whether the partition can be wiped or not
+ 	void Set_Block_Device(std::string block_device);			  // Rebind after a logical mapper device changes
