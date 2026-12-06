@@ -129,7 +129,7 @@ jobs:
           repo --version
 
       - name: Install OpenJDK
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: zulu
           java-version: ${{ env.JAVA_VERSION }}
@@ -216,7 +216,7 @@ jobs:
 
       - name: Upload patch rejects
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: patch-rejects
           path: ${{ env.PATCH_REJECT_DIR }}
@@ -233,7 +233,7 @@ jobs:
         run: bash "$RESOURCES_SH" pre-build
 
       - name: Setup ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.ccache
           key: ccache-${{ env.MANIFEST_BRANCH }}-${{ env.LUNCH_PRODUCT }}-${{ github.sha }}
@@ -444,7 +444,7 @@ jobs:
           cat "$NOTES_FILE" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build output
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vendor_boot.img
           path: ${{ env.RELEASE_DIR }}/vendor_boot.img
@@ -517,7 +517,7 @@ jobs:
 
       - name: Upload build log
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build_logs.txt
           path: ${{ env.BUILD_LOG }}
